@@ -147,8 +147,9 @@ function Renewal({
       </div>
       <p className="mt-2 text-xs leading-5 text-muted">
         While Shared Login is on, Crabex asks Codex to renew this login in its last day before
-        expiry. Codex on this machine renews it sooner whenever you use it, and then Crabex has
-        nothing to do. Turn this off if something else keeps the login fresh.
+        expiry, or at once if the upstream rejects it earlier. Codex on this machine renews it
+        sooner whenever you use it, and then Crabex has nothing to do. Turn this off if something
+        else keeps the login fresh.
       </p>
       {error !== undefined && lastFailedAt !== undefined ? (
         <p className="mt-2 text-xs text-danger">

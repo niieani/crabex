@@ -2,9 +2,11 @@ import { sanitizeCloseCode } from "../proxy/server.ts";
 import type { ClientKeyStore } from "./client-keys.ts";
 import { LoginUnavailableError, type LoginSource, type UpstreamCredential } from "./login.ts";
 import { inspectFrame, inspectRequestBody, upstreamTarget } from "./policy.ts";
+import { rejectedLoginCode } from "./upstream-rejection.ts";
 
 const MAX_BODY_BYTES = 64 * 1024 * 1024;
 const UPSTREAM_CONNECT_MS = 15_000;
+const MAX_REFUSAL_BYTES = 64 * 1024;
 const CLOSE_HANDSHAKE_MS = 1000;
 const CLOSE_GOING_AWAY = 1001;
 const CLOSE_UNSUPPORTED = 1003;
@@ -48,6 +50,12 @@ export interface SharedLoginListenerOptions {
   keys: ClientKeyStore;
   login: LoginSource;
   tls?: { cert: string; key: string };
+  /**
+   * Called when the upstream refuses the login itself; resolves true once a different login is
+   * on disk, so the refused request can be sent again. With `renew: false` it only records the
+   * refusal. See LoginRefresher.rejected.
+   */
+  onRejected?: (report: { code: string; expiresAt: string; renew?: boolean }) => Promise<boolean>;
   log: (line: string) => void;
 }
 
@@ -68,6 +76,7 @@ export async function startSharedLoginListener(
   options: SharedLoginListenerOptions,
 ): Promise<SharedLoginListener> {
   const { keys, login, log } = options;
+  const onRejected = options.onRejected ?? (async () => false);
   const upstreamOrigin = new URL(options.upstreamOrigin);
   const relays = new Set<Bun.ServerWebSocket<RelayData>>();
   const stopRevocations = keys.onRevoke((id) => {
@@ -114,17 +123,55 @@ export async function startSharedLoginListener(
       // The detail names the owner's files, so only the log gets it.
       return refuse(503, "login_unavailable", "Shared Login is unavailable", error.message);
     }
-    const headers = upstreamHeaders(request.headers, credential);
+    /**
+     * Reports a refused login and, once it has been renewed, reads the new one. A 401 means the
+     * upstream did not act on the request, so sending it again with the new login is safe.
+     */
+    const renewed = async (code: string): Promise<UpstreamCredential | undefined> => {
+      log(`${label}: upstream rejected the login (${code})`);
+      if (!(await onRejected({ code, expiresAt: credential.expiresAt }))) return undefined;
+      try {
+        return await login.credential();
+      } catch (error) {
+        if (error instanceof LoginUnavailableError) return undefined;
+        throw error;
+      }
+    };
+    /** Records a refusal of the renewed login without another renewal or retry. */
+    const refusedAgain = async (code: string | undefined, next: UpstreamCredential) => {
+      if (code === undefined) return;
+      log(`${label}: upstream rejected the renewed login too (${code})`);
+      await onRejected({ code, expiresAt: next.expiresAt, renew: false });
+    };
 
     if (webSocket) {
       target.protocol = target.protocol === "https:" ? "wss:" : "ws:";
-      let upstream: WebSocket;
-      try {
-        // Connect first, so an upstream refusal reaches the client as an HTTP status.
-        upstream = await connectUpstream(target, headers);
-      } catch {
-        return refuse(502, "upstream_unreachable", "Upstream could not be reached");
+      let outcome = await connectUpstream(target, upstreamHeaders(request.headers, credential));
+      const code =
+        "refused" in outcome
+          ? rejectedLoginCode(outcome.refused.status, outcome.refused.headers, outcome.refused.body)
+          : undefined;
+      if (code !== undefined) {
+        const next = await renewed(code);
+        if (next !== undefined) {
+          outcome = await connectUpstream(target, upstreamHeaders(request.headers, next));
+          if ("refused" in outcome) {
+            const { status, headers, body } = outcome.refused;
+            await refusedAgain(rejectedLoginCode(status, headers, body), next);
+          }
+        }
       }
+      if ("failed" in outcome)
+        return refuse(502, "upstream_unreachable", "Upstream could not be reached", outcome.failed);
+      if ("refused" in outcome) {
+        // Pass the upstream's answer on, as for HTTP, so the client sees why (such as a 401).
+        log(`${label} ${outcome.refused.status} (WebSocket refused)`);
+        return new Response(outcome.refused.body, {
+          status: outcome.refused.status,
+          headers: clientHeaders(outcome.refused.headers),
+        });
+      }
+      const upstream = outcome.socket;
       if (serving.upgrade(request, { data: { keyId: key.id, keyName: key.name, upstream } }))
         return undefined;
       upstream.close(CLOSE_INTERNAL, "client upgrade failed");
@@ -133,14 +180,32 @@ export async function startSharedLoginListener(
 
     // Streams can pause for long stretches; do not let Bun's idle timer cut them.
     serving.timeout(request, 0);
-    let response: Response;
-    try {
-      response = await fetch(target, {
+    const send = (using: UpstreamCredential) =>
+      fetch(target, {
         method: request.method,
-        headers,
+        headers: upstreamHeaders(request.headers, using),
         body,
         redirect: "manual",
       });
+    let response: Response;
+    try {
+      response = await send(credential);
+      if (response.status === 401) {
+        // Small enough to hold: an error body, read to learn why and still passed on.
+        const text = await response.text();
+        const code = rejectedLoginCode(response.status, response.headers, text);
+        const next = code === undefined ? undefined : await renewed(code);
+        if (next === undefined) {
+          response = new Response(text, { status: response.status, headers: response.headers });
+        } else {
+          response = await send(next);
+          if (response.status === 401) {
+            const again = await response.text();
+            await refusedAgain(rejectedLoginCode(401, response.headers, again), next);
+            response = new Response(again, { status: 401, headers: response.headers });
+          }
+        }
+      }
     } catch {
       return refuse(502, "upstream_unreachable", "Upstream could not be reached");
     }
@@ -149,9 +214,10 @@ export async function startSharedLoginListener(
       return refuse(502, "upstream_redirect", "Upstream answered with a redirect");
     }
     log(`${label} ${response.status}`);
-    const responseHeaders = new Headers(response.headers);
-    for (const name of WITHHELD_RESPONSE_HEADERS) responseHeaders.delete(name);
-    return new Response(response.body, { status: response.status, headers: responseHeaders });
+    return new Response(response.body, {
+      status: response.status,
+      headers: clientHeaders(response.headers),
+    });
   };
 
   const internalError = (context: string, error: unknown) => {
@@ -234,31 +300,107 @@ export async function startSharedLoginListener(
   };
 }
 
-function connectUpstream(url: URL, headers: Headers): Promise<WebSocket> {
-  return new Promise((resolve, reject) => {
+interface RefusedUpgrade {
+  status: number;
+  headers: Headers;
+  body: string;
+}
+
+type UpstreamConnection = { socket: WebSocket } | { refused: RefusedUpgrade } | { failed: string };
+
+/**
+ * Connects before accepting the client, so an upstream refusal reaches the client as an HTTP
+ * status. Bun's client reports that the upgrade was refused but not the answer (newer versions
+ * name the status), so the same request is sent once more over HTTP to read it: the upstream
+ * checks the token before the path, so a refused login answers there with its status and code.
+ */
+async function connectUpstream(url: URL, headers: Headers): Promise<UpstreamConnection> {
+  const outcome = await openUpstream(url, headers);
+  if (!("status" in outcome)) return outcome;
+  const status = outcome.status ?? 502;
+  const fallback: RefusedUpgrade = {
+    status,
+    headers: new Headers({ "content-type": "application/json" }),
+    body: JSON.stringify({
+      error: {
+        message: `Upstream refused the WebSocket connection with ${status}`,
+        code: "upstream_refused",
+      },
+    }),
+  };
+  const probe = new URL(url);
+  probe.protocol = probe.protocol === "wss:" ? "https:" : "http:";
+  try {
+    const response = await fetch(probe, {
+      headers,
+      redirect: "manual",
+      signal: AbortSignal.timeout(UPSTREAM_CONNECT_MS),
+    });
+    const body = await readLimited(response);
+    // A refusal over HTTP too explains the upgrade's; anything else does not.
+    const explains =
+      response.status >= 400 && (outcome.status === undefined || response.status === status);
+    if (!explains) return { refused: fallback };
+    return { refused: { status: response.status, headers: response.headers, body } };
+  } catch {
+    return { refused: fallback };
+  }
+}
+
+function openUpstream(
+  url: URL,
+  headers: Headers,
+): Promise<{ socket: WebSocket } | { status: number | undefined } | { failed: string }> {
+  return new Promise((resolve) => {
     // Bun's client accepts headers; the standard constructor type does not declare them.
     const socket = new WebSocket(url, {
       headers: Object.fromEntries(headers),
     } as unknown as string[]);
     const timer = setTimeout(() => {
       socket.close();
-      reject(new Error("upstream WebSocket connection timed out"));
+      resolve({ failed: "upstream WebSocket connection timed out" });
     }, UPSTREAM_CONNECT_MS);
-    const settle = (outcome: () => void) => () => {
-      clearTimeout(timer);
-      outcome();
-    };
     socket.addEventListener(
       "open",
-      settle(() => resolve(socket)),
+      () => {
+        clearTimeout(timer);
+        resolve({ socket });
+      },
       { once: true },
     );
     socket.addEventListener(
       "error",
-      settle(() => reject(new Error("upstream WebSocket connection failed"))),
+      (event) => {
+        clearTimeout(timer);
+        const message = (event as ErrorEvent).message ?? "";
+        const refusal = /Expected 101 status code(?:: (\d{3}))?/.exec(message);
+        resolve(
+          refusal === null
+            ? { failed: `upstream WebSocket connection failed: ${message}` }
+            : { status: refusal[1] === undefined ? undefined : Number(refusal[1]) },
+        );
+      },
       { once: true },
     );
   });
+}
+
+async function readLimited(response: Response): Promise<string> {
+  const reader = response.body?.getReader();
+  if (reader === undefined) return "";
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.length;
+    if (size > MAX_REFUSAL_BYTES) {
+      await reader.cancel();
+      break;
+    }
+    chunks.push(value);
+  }
+  return Buffer.concat(chunks).toString("utf8");
 }
 
 function bearerToken(request: Request): string {
@@ -274,6 +416,12 @@ function upstreamHeaders(incoming: Headers, credential: UpstreamCredential): Hea
   }
   headers.set("authorization", `Bearer ${credential.accessToken}`);
   headers.set("chatgpt-account-id", credential.accountId);
+  return headers;
+}
+
+function clientHeaders(upstream: Headers): Headers {
+  const headers = new Headers(upstream);
+  for (const name of WITHHELD_RESPONSE_HEADERS) headers.delete(name);
   return headers;
 }
 

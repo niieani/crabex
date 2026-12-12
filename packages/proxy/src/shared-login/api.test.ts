@@ -23,9 +23,18 @@ async function api() {
     keys: await openClientKeyStore(join(directory, "client-keys.json")),
     login: {
       status: async () => ({ state: "ready", path: "auth.json", detail: "ok" }),
-      credential: async () => ({ accessToken: SECRET_TOKEN, accountId: "account" }),
+      credential: async () => ({
+        accessToken: SECRET_TOKEN,
+        accountId: "account",
+        expiresAt: "2030-01-01T00:00:00.000Z",
+      }),
     },
-    refresher: { check: async () => {}, state: () => ({}) },
+    refresher: {
+      check: async () => {},
+      rejected: async () => false,
+      state: () => ({}),
+      annotate: (status) => status,
+    },
     upstreamOrigin: "http://127.0.0.1:1",
     log: () => {},
   });
