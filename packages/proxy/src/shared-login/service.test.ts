@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it } from "vite-plus/test";
 
 import { openProxyConfigStore } from "../config/proxy-config-store.ts";
 import { openClientKeyStore } from "./client-keys.ts";
-import type { LoginSource } from "./login.ts";
+import type { LoginSource, LoginStatus } from "./login.ts";
 import type { LoginRefresher } from "./login-refresher.ts";
 import {
   startSharedLoginService,
@@ -17,7 +17,11 @@ import {
 
 const login: LoginSource = {
   status: async () => ({ state: "ready", path: "auth.json", detail: "" }),
-  credential: async () => ({ accessToken: "token", accountId: "account" }),
+  credential: async () => ({
+    accessToken: "token",
+    accountId: "account",
+    expiresAt: "2030-01-01T00:00:00.000Z",
+  }),
 };
 
 /** Counts checks, so tests see when the service keeps the login fresh. */
@@ -27,7 +31,9 @@ function countingRefresher(): LoginRefresher & { checks: number } {
     check: async () => {
       refresher.checks += 1;
     },
+    rejected: async () => false,
     state: () => ({ lastRenewedAt: "2030-01-01T00:00:00.000Z" }),
+    annotate: (status: LoginStatus) => status,
   };
   return refresher;
 }

@@ -395,7 +395,12 @@ export interface SharedLoginState {
   enabled: boolean;
   listen: string;
   refresh: boolean;
-  renewal: { lastRenewedAt?: string; lastFailedAt?: string; error?: string };
+  renewal: {
+    lastRenewedAt?: string;
+    lastFailedAt?: string;
+    error?: string;
+    rejected?: { at: string; code: string; expiresAt: string };
+  };
   enabledOverride?: boolean;
   listenOverride?: string;
   running: boolean;
@@ -403,7 +408,7 @@ export interface SharedLoginState {
   error?: string;
   tls: boolean;
   login: {
-    state: "ready" | "missing" | "invalid" | "expired";
+    state: "ready" | "missing" | "invalid" | "expired" | "rejected";
     path: string;
     expiresAt?: string;
     detail: string;

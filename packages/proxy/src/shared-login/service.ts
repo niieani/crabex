@@ -8,7 +8,7 @@ import { CHECK_INTERVAL_MS, type LoginRefresher, type RefresherState } from "./l
 export interface SharedLoginStatus {
   enabled: boolean;
   listen: string;
-  /** Whether Codex renews the login near expiry while Shared Login is on. */
+  /** Whether Codex renews the login near expiry, or once upstream refuses it, while Shared Login is on. */
   refresh: boolean;
   renewal: RefresherState;
   /** Set when the command line fixes the value; the UI cannot edit it until restart. */
@@ -23,6 +23,7 @@ export interface SharedLoginStatus {
 
 export interface SharedLoginService {
   readonly keys: ClientKeyStore;
+  /** The login, with status marked `rejected` while the upstream refuses it. */
   readonly login: LoginSource;
   status(): SharedLoginStatus;
   /** Validates and saves settings, then applies them to the listener. */
@@ -46,7 +47,11 @@ export interface SharedLoginServiceOptions {
 export async function startSharedLoginService(
   options: SharedLoginServiceOptions,
 ): Promise<SharedLoginService> {
-  const { config, keys, login, refresher, log } = options;
+  const { config, keys, refresher, log } = options;
+  const login: LoginSource = {
+    status: async () => refresher.annotate(await options.login.status()),
+    credential: () => options.login.credential(),
+  };
   const refreshIntervalMs = options.refreshIntervalMs ?? CHECK_INTERVAL_MS;
   let refreshTimer: ReturnType<typeof setInterval> | undefined;
   let listener: SharedLoginListener | undefined;
@@ -98,6 +103,7 @@ export async function startSharedLoginService(
         keys,
         login,
         tls: options.tls,
+        onRejected: (report) => refresher.rejected({ ...report, renew: desired().refresh }),
         log,
       });
       running = { listen, origin: listener.origin };

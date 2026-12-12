@@ -4,10 +4,13 @@ import { join } from "node:path";
 export interface UpstreamCredential {
   accessToken: string;
   accountId: string;
+  /** Tells logins apart without the token: every renewal moves it. */
+  expiresAt: string;
 }
 
 export interface LoginStatus {
-  state: "ready" | "missing" | "invalid" | "expired";
+  /** `rejected`: unexpired, but upstream refused it (see login-refresher.ts). */
+  state: "ready" | "missing" | "invalid" | "expired" | "rejected";
   path: string;
   expiresAt?: string;
   detail: string;
@@ -70,7 +73,7 @@ export function createCodexHomeLogin(codexHome: string, now: () => number = Date
       };
     return {
       status: { state: "ready", path, expiresAt, detail: "ChatGPT login available" },
-      credential: { accessToken: tokens.access_token, accountId: tokens.account_id },
+      credential: { accessToken: tokens.access_token, accountId: tokens.account_id, expiresAt },
     };
   };
 

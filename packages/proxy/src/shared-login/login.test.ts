@@ -30,6 +30,7 @@ describe("Codex home login", () => {
     expect(await login.credential()).toEqual({
       accessToken: auth.tokens.access_token,
       accountId: "account-1",
+      expiresAt: "2030-01-01T01:00:00.000Z",
     });
     const status = await login.status();
     expect(status.state).toBe("ready");

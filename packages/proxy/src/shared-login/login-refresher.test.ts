@@ -27,7 +27,11 @@ function fixture(expiresInMs: number) {
       expiresAt: state === "missing" ? undefined : new Date(expiresAt).toISOString(),
       detail: state,
     }),
-    credential: async () => ({ accessToken: "t", accountId: "a" }),
+    credential: async () => ({
+      accessToken: "t",
+      accountId: "a",
+      expiresAt: new Date(expiresAt).toISOString(),
+    }),
   };
   const refresher = createLoginRefresher({
     login,

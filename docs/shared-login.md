@@ -35,8 +35,19 @@ Refresh tokens are single-use. Crabex rereads the login right before asking, so 
 once another Codex process has renewed it. Two processes could still refresh at the same moment
 while app-server starts, which is the same risk as two Codex windows sharing one login.
 
+OpenAI can also revoke an access token before it expires (an account's plan change did once).
+When the upstream answers a client's request with `401` and `token_expired` (or
+`token_invalidated`, `token_revoked`, `invalid_token`), Crabex renews the login at once under the
+same rules: it skips the renewal if another Codex already did it, and concurrent rejections share
+one renewal. The refused request is then sent again with the new login; a 401 means upstream did
+not act on it. A refused WebSocket upgrade reaches the client with the upstream's status and
+error, not as a 502. Until the login changes, `GET /__crabex/api/shared-login` reports
+`login.state: "rejected"` and `renewal.rejected` with the time and the upstream's code. If the
+renewed login is refused too, Crabex waits 10 minutes before renewing again.
+
 Renewal is on by default. Turn it off under **Renew the login** if something else keeps the
-login fresh. A failed attempt is retried after an hour and shown in the UI.
+login fresh; rejections are then only reported. A failed attempt is retried after an hour and
+shown in the UI.
 
 ## Set up a client
 

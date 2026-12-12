@@ -31,7 +31,11 @@ const keys: ClientKeyStore = {
 };
 const login: LoginSource = {
   status: async () => ({ state: "ready", path: "auth.json", detail: "" }),
-  credential: async () => ({ accessToken: ACCESS_TOKEN, accountId: "account-1" }),
+  credential: async () => ({
+    accessToken: ACCESS_TOKEN,
+    accountId: "account-1",
+    expiresAt: "2030-01-01T00:00:00.000Z",
+  }),
 };
 
 interface Seen {
@@ -350,7 +354,7 @@ describe("Shared Login listener over WebSocket", () => {
     await until(() => upstreamSockets.clients.size === 0);
   });
 
-  it("answers 502 to the handshake when upstream refuses the WebSocket", async () => {
+  it("answers 502 to the handshake when upstream cannot be reached", async () => {
     listener = await startSharedLoginListener({
       host: "127.0.0.1",
       port: 0,
