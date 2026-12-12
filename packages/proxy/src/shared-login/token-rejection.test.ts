@@ -239,12 +239,16 @@ describe("Shared Login when the upstream rejects an unexpired token", () => {
     const origin = await start(login, refresher);
 
     expect((await respond(origin)).status).toBe(401);
+    // The renewed login's refusal is recorded, so status and the periodic check know of it.
+    expect(refresher.state().rejected).toMatchObject({ code: "token_expired" });
+    expect(refresher.annotate(await login.status()).state).toBe("rejected");
     expect((await respond(origin)).status).toBe(401);
     expect(codex.renewals).toBe(1);
 
     codex.advance(RENEW_AFTER_REJECTION_INTERVAL_MS);
-    expect((await respond(origin)).status).toBe(200);
+    await refresher.check();
     expect(codex.renewals).toBe(2);
+    expect((await respond(origin)).status).toBe(200);
   });
 
   it("renews on a refused WebSocket upgrade and connects with the new login", async () => {

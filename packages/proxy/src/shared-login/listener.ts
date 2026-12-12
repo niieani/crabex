@@ -52,9 +52,10 @@ export interface SharedLoginListenerOptions {
   tls?: { cert: string; key: string };
   /**
    * Called when the upstream refuses the login itself; resolves true once a different login is
-   * on disk, so the refused request can be sent again. See LoginRefresher.rejected.
+   * on disk, so the refused request can be sent again. With `renew: false` it only records the
+   * refusal. See LoginRefresher.rejected.
    */
-  onRejected?: (report: { code: string; expiresAt: string }) => Promise<boolean>;
+  onRejected?: (report: { code: string; expiresAt: string; renew?: boolean }) => Promise<boolean>;
   log: (line: string) => void;
 }
 
@@ -136,6 +137,12 @@ export async function startSharedLoginListener(
         throw error;
       }
     };
+    /** Records a refusal of the renewed login without another renewal or retry. */
+    const refusedAgain = async (code: string | undefined, next: UpstreamCredential) => {
+      if (code === undefined) return;
+      log(`${label}: upstream rejected the renewed login too (${code})`);
+      await onRejected({ code, expiresAt: next.expiresAt, renew: false });
+    };
 
     if (webSocket) {
       target.protocol = target.protocol === "https:" ? "wss:" : "ws:";
@@ -146,8 +153,13 @@ export async function startSharedLoginListener(
           : undefined;
       if (code !== undefined) {
         const next = await renewed(code);
-        if (next !== undefined)
+        if (next !== undefined) {
           outcome = await connectUpstream(target, upstreamHeaders(request.headers, next));
+          if ("refused" in outcome) {
+            const { status, headers, body } = outcome.refused;
+            await refusedAgain(rejectedLoginCode(status, headers, body), next);
+          }
+        }
       }
       if ("failed" in outcome)
         return refuse(502, "upstream_unreachable", "Upstream could not be reached", outcome.failed);
@@ -183,10 +195,16 @@ export async function startSharedLoginListener(
         const text = await response.text();
         const code = rejectedLoginCode(response.status, response.headers, text);
         const next = code === undefined ? undefined : await renewed(code);
-        response =
-          next === undefined
-            ? new Response(text, { status: response.status, headers: response.headers })
-            : await send(next);
+        if (next === undefined) {
+          response = new Response(text, { status: response.status, headers: response.headers });
+        } else {
+          response = await send(next);
+          if (response.status === 401) {
+            const again = await response.text();
+            await refusedAgain(rejectedLoginCode(401, response.headers, again), next);
+            response = new Response(again, { status: 401, headers: response.headers });
+          }
+        }
       }
     } catch {
       return refuse(502, "upstream_unreachable", "Upstream could not be reached");

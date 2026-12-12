@@ -103,7 +103,8 @@ export async function startSharedLoginService(
         keys,
         login,
         tls: options.tls,
-        onRejected: (report) => refresher.rejected({ ...report, renew: desired().refresh }),
+        onRejected: (report) =>
+          refresher.rejected({ ...report, renew: report.renew !== false && desired().refresh }),
         log,
       });
       running = { listen, origin: listener.origin };
