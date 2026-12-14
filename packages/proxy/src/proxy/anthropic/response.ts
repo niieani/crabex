@@ -126,7 +126,7 @@ export class AnthropicResponse {
         else if (value.type === "thinking" || value.type === "redacted_thinking")
           item = { type: "reasoning", id: itemId, summary: [] };
         else if (value.type === "tool_use") {
-          tool = this.prepared.codec.byWire(value.name);
+          tool = this.prepared.codec.lookup(value.name);
           if (!tool) throw new Error(`Anthropic returned unknown tool: ${String(value.name)}`);
           if (typeof value.id !== "string") throw new Error("Anthropic tool call lacks id");
           item = {

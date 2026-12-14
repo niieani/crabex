@@ -75,7 +75,11 @@ export function sanitizeMixedProviderHistory(
     if (!record(item) || (item.type !== "reasoning" && item.type !== "compaction")) return true;
     const foreignForkItem = crossFamilyFork && index < taskIndex;
     const foreignEnvelope =
-      options.target !== "anthropic" && anthropicState(item.encrypted_content);
+      options.target === "anthropic"
+        ? typeof item.encrypted_content === "string" &&
+          item.encrypted_content.length > 0 &&
+          !anthropicState(item.encrypted_content)
+        : anthropicState(item.encrypted_content);
     if (!foreignForkItem && !foreignEnvelope) return true;
     if (item.type === "compaction")
       throw new ForeignHistoryError(

@@ -11,6 +11,9 @@ export type FailureClass = "retry" | "failover" | "fatal";
 
 /** Statuses that mean "this model, not this request" — no point retrying the same target. */
 const FAILOVER_STATUSES = new Set([403, 404, 410, 422]);
+// Authorization and validation can differ by request. Neither should make a
+// shared target unavailable to callers whose requests would succeed.
+const REQUEST_SPECIFIC_STATUSES = new Set([403, 422]);
 
 export function classifyHttpFailure(status: number, retryOn: readonly number[]): FailureClass {
   if (retryOn.includes(status)) return "retry";
@@ -181,7 +184,10 @@ export async function fetchWithFailover(
       const durationMs = () => Math.round(performance.now() - startedAt);
       let response: Response;
       try {
-        response = await fetchImpl(url, init);
+        response = await fetchImpl(
+          url,
+          options.signal === undefined ? init : { ...init, signal: options.signal },
+        );
       } catch (error) {
         options.signal?.throwIfAborted();
         attempts.push({ upstreamModel, outcome: "network-error", durationMs: durationMs() });
@@ -265,7 +271,7 @@ export async function fetchWithFailover(
           status: response.status,
         });
         lastFailure = { response };
-        exhausted = true;
+        exhausted = !REQUEST_SPECIFIC_STATUSES.has(response.status);
         break;
       }
       // retry: drain the error body so the connection is reusable, and keep a
@@ -293,7 +299,7 @@ export async function fetchWithFailover(
           headers: response.headers,
         }),
       };
-      if (attempt + 1 >= target.attempts) {
+      if (attempt + 1 >= target.attempts && !REQUEST_SPECIFIC_STATUSES.has(response.status)) {
         exhausted = true;
       }
     }

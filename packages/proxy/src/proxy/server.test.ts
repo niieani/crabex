@@ -238,6 +238,14 @@ describe("subscription reverse proxy", () => {
       namespace: "collaboration",
       encrypted_function_args: [],
     });
+    const nativeSpawn = {
+      ...spawn,
+      id: "fc_native",
+      call_id: "call_native",
+      namespace: "collaboration",
+      arguments: JSON.stringify({ task_name: "review", message: "Review synthetic input" }),
+      encrypted_function_args: [],
+    };
     const second = await fetch(`${proxy.origin}/backend-api/codex/responses`, {
       method: "POST",
       headers: identity,
@@ -249,6 +257,12 @@ describe("subscription reverse proxy", () => {
             type: "function_call_output",
             call_id: "call_spawn",
             output: '{"task_name":"/root/worker"}',
+          },
+          nativeSpawn,
+          {
+            type: "function_call_output",
+            call_id: "call_native",
+            output: '{"task_name":"/root/review"}',
           },
         ],
         tools,
@@ -262,6 +276,7 @@ describe("subscription reverse proxy", () => {
     expect((seen[1]!.input as Record<string, unknown>[])[0]).toMatchObject({
       namespace: "routed_agents",
     });
+    expect((seen[1]!.input as Record<string, unknown>[])[2]).toEqual(nativeSpawn);
     expect(
       secondEvents.find((event) => event.type === "response.output_item.done")?.item,
     ).toMatchObject({
@@ -2741,6 +2756,7 @@ describe("model routing and config bundle override", () => {
         }),
       });
       expect(readable.status).toBe(200);
+      expect(JSON.stringify(forwarded[0]?.input)).toContain("Do it");
       expect(forwarded[0]?.input).toMatchObject([
         {
           type: "message",
@@ -2748,7 +2764,6 @@ describe("model routing and config bundle override", () => {
           content: [{ type: "input_text", text: expect.stringContaining("/root to /root/worker") }],
         },
       ]);
-      expect(JSON.stringify(forwarded[0]?.input)).toContain("Do it");
     } finally {
       delete process.env.ACT_TEST_ROUTE_KEY;
     }
@@ -3588,6 +3603,7 @@ describe("model routing and config bundle override", () => {
         arguments: '{"sku":"A"}',
       });
       expect(seen[0]?.tools).toMatchObject([{ name: "tool_search" }]);
+      const wireName = (seen[1]?.tools as { name: string }[])[1]?.name;
       expect(seen[1]?.tools).toMatchObject([
         { name: "tool_search" },
         { name: expect.stringMatching(/^tool_/) },
@@ -3605,7 +3621,7 @@ describe("model routing and config bundle override", () => {
           content: [
             {
               type: "tool_result",
-              content: [{ text: expect.stringContaining("inventory.lookup_item") }],
+              content: [{ text: expect.stringContaining(`${wireName}: Look up a SKU`) }],
             },
           ],
         },

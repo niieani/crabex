@@ -434,6 +434,39 @@ describe("fetchWithFailover", () => {
     });
   });
 
+  it("preserves repeated permission and validation errors without opening the shared breaker", async () => {
+    const route = astraRoute();
+    const target = route.targets[1]!;
+    const model = target.upstreamModel!;
+    const breakers = new TargetBreakers();
+    for (const status of [403, 422]) {
+      const fetchImpl = fakeFetch({
+        [model]: [
+          jsonResponse(status, { error: "request rejected" }),
+          jsonResponse(status, { error: "request rejected" }),
+          jsonResponse(200, { ok: true }),
+        ],
+      });
+      const send = () =>
+        fetchWithFailover({
+          route: { ...route, targets: [target] },
+          breakers,
+          fetchImpl,
+          sleep: noSleep,
+          requestFor: () => ({
+            url: new URL("https://gateway.test/openai/v1/responses"),
+            init: { method: "POST", body: JSON.stringify({ model }) },
+          }),
+        });
+      for (let i = 0; i < 2; i++) {
+        const result = await send();
+        expect(result.response.status).toBe(status);
+        expect(await result.response.json()).toEqual({ error: "request rejected" });
+      }
+      expect((await send()).servedBy).toBe(model);
+    }
+  });
+
   it("synthesizes a 502 when every target fails at the network level", async () => {
     const fetchImpl = (async () => {
       throw new Error("connection refused");

@@ -409,10 +409,10 @@ export async function startReverseProxy(options: ReverseProxyOptions): Promise<R
       },
       message(client, message) {
         const data = client.data;
-        if (data.bridgeAbort && typeof message === "string") {
+        if (typeof message === "string" && (data.bridgeAbort || data.upstream === undefined)) {
           try {
-            if (JSON.parse(message).type === "response.cancel") {
-              data.bridgeAbort.abort();
+            if (["response.cancel", "response.interrupt"].includes(JSON.parse(message).type)) {
+              data.bridgeAbort?.abort();
               return;
             }
           } catch {
@@ -551,7 +551,7 @@ export async function startReverseProxy(options: ReverseProxyOptions): Promise<R
                         data.proxyConfigSource?.get().routed_agents.instructions,
                       )
                     : undefined;
-                const translated = nativeBridge?.request(sanitized) ?? sanitized;
+                const translated = nativeBridge?.request(sanitized, data.nativeRoutedAgents) ?? sanitized;
                 data.nativeRoutedAgents = nativeBridge;
                 if (translated !== liveInspected.payload) {
                   outbound = JSON.stringify(translated);
@@ -930,6 +930,9 @@ async function proxyHttpRequest(
         harness,
         project,
         origin,
+        ...(inspectedAgent === undefined
+          ? {}
+          : { requestErrorContext: { model: inspectedAgent.model, status: response.status } }),
         ...(routing === undefined ? {} : { usageFor: routing }),
       });
       if (liveRequestId !== undefined) {
@@ -1540,16 +1543,17 @@ async function runBridgedCreate(
     translatedPayload,
   } = prepared;
   if (prepared.translated) captureEffectivePayload = JSON.stringify(translatedPayload);
-  data.bridgeAbort = new AbortController();
+  const abort = new AbortController();
+  data.bridgeAbort = abort;
   const result = await fetchWithFailover({
     route,
-    signal: data.bridgeAbort.signal,
+    signal: abort.signal,
     fetchImpl:
       route.api === "anthropic-messages"
         ? anthropicFetch(
             route,
             data.anthropicKey,
-            data.bridgeAbort.signal,
+            abort.signal,
             false,
             brokerRoute === undefined
               ? undefined
@@ -1586,6 +1590,7 @@ async function runBridgedCreate(
       },
     }),
   });
+  abort.signal.throwIfAborted();
   const routing: CaptureRouting = {
     ...routingBase,
     ...(result.servedBy === undefined ? {} : { upstreamModel: result.servedBy }),
@@ -1611,6 +1616,7 @@ async function runBridgedCreate(
   });
   let failed = false;
   for await (const eventData of parseSseEvents(result.response.body)) {
+    abort.signal.throwIfAborted();
     for (const toolEvent of toolBridge?.event(eventData) ?? [eventData]) {
       let translatedEvent: string;
       try {
@@ -1651,6 +1657,7 @@ async function runBridgedCreate(
       );
     }
   }
+  abort.signal.throwIfAborted();
   data.bridgeAbort = undefined;
   data.liveRequests.finish(liveRequestId, {
     state: failed ? "failed" : "completed",

@@ -29,9 +29,11 @@ export async function openAnthropicKey(path: string): Promise<Uint8Array> {
 export class AnthropicEnvelope {
   private readonly key: Uint8Array;
   private readonly scope: string;
-  constructor(key: Uint8Array, scope: string) {
+  private readonly legacyScope?: string;
+  constructor(key: Uint8Array, scope: string, legacyScope?: string) {
     this.key = key;
     this.scope = scope;
+    this.legacyScope = legacyScope;
   }
 
   seal(value: Json): string {
@@ -53,21 +55,24 @@ export class AnthropicEnvelope {
     }
     if (value.length > MAX_ENVELOPE_BYTES * 1.4)
       throw new AnthropicRequestError("Anthropic replay envelope too large");
-    try {
-      const bytes = Buffer.from(value.slice(PREFIX.length), "base64");
-      const decipher = createDecipheriv("aes-256-gcm", this.key, bytes.subarray(0, 12));
-      decipher.setAAD(Buffer.from(this.scope));
-      decipher.setAuthTag(bytes.subarray(12, 28));
-      const decoded: unknown = JSON.parse(
-        Buffer.concat([decipher.update(bytes.subarray(28)), decipher.final()]).toString(),
-      );
-      if (!record(decoded)) throw new Error("Invalid state");
-      return decoded;
-    } catch {
-      throw new AnthropicRequestError(
-        "Cannot decrypt Anthropic replay state: use the original route and replay key.",
-      );
+    const bytes = Buffer.from(value.slice(PREFIX.length), "base64");
+    for (const scope of [this.scope, this.legacyScope]) {
+      if (scope === undefined) continue;
+      try {
+        const decipher = createDecipheriv("aes-256-gcm", this.key, bytes.subarray(0, 12));
+        decipher.setAAD(Buffer.from(scope));
+        decipher.setAuthTag(bytes.subarray(12, 28));
+        const decoded: unknown = JSON.parse(
+          Buffer.concat([decipher.update(bytes.subarray(28)), decipher.final()]).toString(),
+        );
+        if (record(decoded)) return decoded;
+      } catch {
+        // Try the prior route-specific scope for sessions saved before the scope change.
+      }
     }
+    throw new AnthropicRequestError(
+      "Cannot decrypt Anthropic replay state: use the original route and replay key.",
+    );
   }
 }
 

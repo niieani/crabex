@@ -117,17 +117,30 @@ export function prepareAnthropic(
   const model = typeof payload.model === "string" ? payload.model : route.model.slug;
   const envelope = new AnthropicEnvelope(
     key,
+    JSON.stringify(["anthropic", route.upstream.href]),
     JSON.stringify([route.model.slug, route.upstream.href]),
   );
   const input =
     typeof payload.input === "string" ? [{ role: "user", content: payload.input }] : payload.input;
   if (!Array.isArray(input)) fail("Anthropic routes require input messages");
   const items = input as unknown[];
+  const recordedToolResults = new Set(
+    items.flatMap((item) =>
+      record(item) &&
+      ["function_call_output", "custom_tool_call_output", "tool_search_output"].includes(String(item.type)) &&
+      typeof item.call_id === "string"
+        ? [item.call_id]
+        : [],
+    ),
+  );
   compact ||= items.some((item) => record(item) && item.type === "compaction_trigger");
   const { codec, tools } = prepareTools(
     compact ? [] : payload.tools,
     route.toolPolicy.tool_search === "translate",
     route.toolPolicy.web_search === "broker",
+  );
+  const discoveryNames = new Map(
+    tools.map((tool) => [JSON.stringify([tool.namespace, tool.name]), tool.wire]),
   );
   const webSearchDeclaration = Array.isArray(payload.tools)
     ? payload.tools.find((tool) => record(tool) && tool.type === "web_search")
@@ -138,6 +151,7 @@ export function prepareAnthropic(
       : [];
   const messages: { role: string; content: Json[] }[] = [];
   let pendingWebSearchCalls = 0;
+  let omittedInterruptedCall = false;
   function push(role: string, blocks: Json[]) {
     if (!blocks.length) return;
     const last = messages.at(-1);
@@ -149,6 +163,7 @@ export function prepareAnthropic(
     const item = raw as Json;
     switch (item.type) {
       case "compaction_trigger":
+      case "configuration_update":
         break;
       case "compaction": {
         const state = envelope.open(item.encrypted_content);
@@ -183,6 +198,14 @@ export function prepareAnthropic(
       case "function_call":
       case "custom_tool_call":
       case "tool_search_call": {
+        if (
+          (item.status === "incomplete" || item.status === "in_progress") &&
+          typeof item.call_id === "string" &&
+          !recordedToolResults.has(item.call_id)
+        ) {
+          omittedInterruptedCall = true;
+          break;
+        }
         let call;
         try {
           call = codec.encode(item);
@@ -233,7 +256,12 @@ export function prepareAnthropic(
           {
             type: "tool_result",
             tool_use_id: callId(item.call_id),
-            content: [{ type: "text", text: toolSearchResultText(item) }],
+            content: [{
+              type: "text",
+              text: toolSearchResultText(item, (name, namespace) =>
+                discoveryNames.get(JSON.stringify([namespace === "functions" ? undefined : namespace, name])),
+              ),
+            }],
           },
         ]);
         break;
@@ -255,6 +283,11 @@ export function prepareAnthropic(
   }
   if (pendingWebSearchCalls)
     fail("Anthropic web search replay is missing its encrypted broker marker");
+  if (omittedInterruptedCall)
+    system.push({
+      type: "text",
+      text: "Earlier interrupted tool calls without a recorded result were omitted from replay. Their outcomes are unknown. Verify the outcome before retrying an action that changes state.",
+    });
   if (!messages.length) push("user", [{ type: "text", text: "Continue." }]);
   // Anthropic requires a user turn first. Never invent missing tool results.
   if (messages[0]?.role !== "user")

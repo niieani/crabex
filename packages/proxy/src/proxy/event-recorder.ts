@@ -61,6 +61,7 @@ export class EventRecorder {
       /** Attribute `response.completed` usage without re-counting the route. */
       usageFor?: CaptureRouting;
       origin?: CaptureUpstreamOrigin;
+      requestErrorContext?: { model?: string; status: number };
     } = {},
   ): Promise<void> {
     const payload =
@@ -68,6 +69,11 @@ export class EventRecorder {
         ? value
         : bufferFrom(value).toString(encoding === "base64" ? "base64" : "utf8");
     const observation = observePayload(payload, direction);
+    const error = observation.errorSummary;
+    const context = metadata.requestErrorContext;
+    const errorSummary = context
+      ? { eventType: "error", ...context, ...error }
+      : error;
     const requestSummary = metadata.requestSummary ?? observation.requestSummary;
     const mode = this.#retention.modeFor(requestSummary, observation.sessionKey);
     const common = {
@@ -87,7 +93,7 @@ export class EventRecorder {
       ...(metadata.project === undefined ? {} : { project: metadata.project }),
       ...(metadata.routing === undefined ? {} : { routing: metadata.routing }),
       ...(metadata.origin === undefined ? {} : { origin: metadata.origin }),
-      ...(observation.errorSummary === undefined ? {} : { errorSummary: observation.errorSummary }),
+      ...(errorSummary === undefined ? {} : { errorSummary }),
     };
     const event: CaptureEvent =
       mode === "full"

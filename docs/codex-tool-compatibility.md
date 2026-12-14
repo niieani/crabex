@@ -85,6 +85,31 @@ A full-history fork can inherit another provider's reasoning or instructions. Th
 
 ## Verified combinations
 
+### Desktop approval and routed handoff checks
+
+Keep automatic approval enabled when testing routed handoffs. On a separate TLS
+listener, use a synthetic task to spawn a plaintext-class child from a native
+parent. Wait for the child's reply, send a follow-up to the same child, then
+request normal automatic approval for a command that only prints a test marker.
+Check the captures for both the child response and a completed
+`codex-auto-review` response. The printed marker alone does not verify that
+the reviewer ran.
+
+Codex's background Guardian classifier and its synchronous reviewer are
+separate. A `model_not_found` response naming `gpt-5.6-luna` can occur in the
+background classifier while synchronous review still completes. The classifier
+model is selected by Codex, outside CrabEx's model picker. See
+[Codex issue #60733](https://github.com/openai/codex/issues/60733). Diagnose the
+background failure separately from an approval that timed out or failed.
+
+When a gateway rejects `previous_response_id` because it does not retain
+responses, use `bridge_response_state: "replay"` for the affected HTTP route.
+Keep its handoff class explicit. A plain text response can succeed even when
+continuations are broken, so verify a tool call, its result, and a follow-up
+before switching the production route.
+
+### Historical trials
+
 This is a record of small live trials on 2026-09-23 PDT (some captures are dated September 24 UTC), not a provider capability guarantee. The V2 and final regression runs used Codex CLI `0.156.1`, low reasoning effort, and isolated Codex homes; the earliest direct provider probes did not record a CLI version. `WS` means Codex WebSocket to the proxy, including bridged routes; `HTTP` means Codex HTTP, including forced fallback. A dash means that combination was not exercised. The search trials used cached search where Codex offered that setting.
 
 | Route type and model                             | Function / namespace                | Custom tool              | Hosted web search                                   | Deferred `tool_search`             | Codex transport exercised                     |
