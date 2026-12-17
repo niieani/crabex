@@ -15,7 +15,7 @@ const CONTENT_FILTER_REASONS = new Set([
 ]);
 
 interface OutputEntry {
-  kind: "reasoning" | "message" | "tool";
+  kind: "reasoning" | "message" | "tool" | "web_search";
   item: Json;
   outputIndex: number;
   tool?: MappedTool;
@@ -43,6 +43,9 @@ export class GeminiResponse {
   private readonly rawModelParts: Json[] = [];
   private readonly thoughts: { text: string; thoughtSignature?: string }[] = [];
   private readonly callSignatures: Record<string, string> = {};
+  private readonly groundingQueries: string[] = [];
+  private readonly groundingSources: { type: "url"; url: string; title?: string }[] = [];
+  private readonly seenGroundingUrls = new Set<string>();
   private textSignature: string | undefined;
   private reasoningEntry: OutputEntry | undefined;
   private reasoningText = "";
@@ -156,6 +159,33 @@ export class GeminiResponse {
     return this.activeMessage;
   }
 
+  private collectGrounding(raw: unknown): void {
+    if (!record(raw)) return;
+    if (Array.isArray(raw.webSearchQueries)) {
+      for (const query of raw.webSearchQueries) {
+        if (typeof query !== "string") continue;
+        const trimmed = query.trim();
+        if (trimmed && !this.groundingQueries.includes(trimmed)) {
+          this.groundingQueries.push(trimmed);
+        }
+      }
+    }
+    if (Array.isArray(raw.groundingChunks)) {
+      for (const chunk of raw.groundingChunks) {
+        if (!record(chunk) || !record(chunk.web)) continue;
+        const uri = typeof chunk.web.uri === "string" ? chunk.web.uri.trim() : "";
+        if (!/^https?:\/\//.test(uri) || this.seenGroundingUrls.has(uri)) continue;
+        this.seenGroundingUrls.add(uri);
+        const title = typeof chunk.web.title === "string" ? chunk.web.title.trim() : "";
+        this.groundingSources.push({
+          type: "url",
+          url: uri,
+          ...(title ? { title } : {}),
+        });
+      }
+    }
+  }
+
   accept(chunk: Json): string[] {
     if (this.ended) throw new Error("Event received after Gemini stream ended");
     this.bytes += Buffer.byteLength(JSON.stringify(chunk));
@@ -206,6 +236,8 @@ export class GeminiResponse {
       this.finishReason = candidate.finishReason;
       this.sawTerminalSignal = true;
     }
+
+    this.collectGrounding(candidate.groundingMetadata);
 
     const rawContent = candidate.content;
     if (rawContent === undefined || rawContent === null) return events;
@@ -435,6 +467,37 @@ export class GeminiResponse {
           ? { callSignatures: this.callSignatures }
           : {}),
       });
+    }
+
+    if (this.groundingQueries.length > 0 || this.groundingSources.length > 0) {
+      const action: Json = {
+        type: "search",
+        ...(this.groundingQueries.length > 0
+          ? {
+              query: this.groundingQueries[0],
+              queries: [...this.groundingQueries],
+            }
+          : {}),
+        ...(this.groundingSources.length > 0
+          ? { sources: this.groundingSources.map((source) => ({ ...source })) }
+          : {}),
+      };
+      const outputIndex = this.output.length;
+      const item: Json = {
+        type: "web_search_call",
+        id: `ws_${randomUUID()}`,
+        status: "completed",
+        action,
+      };
+      this.output.push(item);
+      const entry: OutputEntry = { kind: "web_search", item, outputIndex };
+      this.entries.push(entry);
+      events.push(
+        this.event("response.output_item.added", {
+          output_index: outputIndex,
+          item: structuredClone(item),
+        }),
+      );
     }
 
     for (const entry of this.entries) {

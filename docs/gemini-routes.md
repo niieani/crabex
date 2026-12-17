@@ -75,9 +75,21 @@ Function calls, parallel calls, namespaces, and custom/freeform tools
 `parametersJsonSchema` on `functionDeclarations`. Top-level JSON Schema unions
 (`oneOf`, `anyOf`, `allOf`) are wrapped in a required `arguments` object and
 unwrapped on response. Hosted tools follow the route policy: `web_search` and
-`tool_search` default to `"reject"`, while `tool_search: "translate"` and
+`tool_search` default to `"reject"`, while `tool_search: "translate"`,
+`web_search: "translate"` (native Google Search grounding), and
 `web_search: "broker"` (using a configured OpenAI Responses broker route) are
-supported. See [Codex tool compatibility](codex-tool-compatibility.md).
+supported.
+
+With `web_search: "translate"`, a declared `web_search` tool (unless
+`external_web_access: false` or `tool_choice: "none"`) emits `{ googleSearch: {} }`
+in Gemini's `tools` array alongside any `functionDeclarations`, setting
+`toolConfig.includeServerSideToolInvocations: true` when combined with function
+declarations. Returned `groundingMetadata` (`webSearchQueries` and
+`groundingChunks`) is emitted as a single completed Codex `web_search_call`
+output item without fabricating citation offsets into assistant text, and skips
+the search broker loop. Use `web_search: "broker"` instead when you want to
+delegate search to an OpenAI Responses route. See
+[Codex tool compatibility](codex-tool-compatibility.md).
 
 Base64 PNG, JPEG, GIF, and WebP images are translated to Gemini `inlineData`
 parts in both user messages and tool results (such as `view_image`). OpenAI file

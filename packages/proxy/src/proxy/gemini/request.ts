@@ -213,14 +213,30 @@ export function prepareGemini(
   if (!Array.isArray(input)) fail("Gemini routes require input messages");
   const items = input as unknown[];
   compact ||= items.some((item) => record(item) && item.type === "compaction_trigger");
-  const { codec, tools } = prepareTools(
-    compact ? [] : payload.tools,
-    route.toolPolicy.tool_search === "translate",
-    route.toolPolicy.web_search === "broker",
-  );
+  const translateWebSearch = route.toolPolicy.web_search === "translate";
+  const brokerWebSearch = route.toolPolicy.web_search === "broker";
   const webSearchDeclaration = Array.isArray(payload.tools)
     ? payload.tools.find((tool) => record(tool) && tool.type === "web_search")
     : undefined;
+  const codecToolsInput =
+    compact || !Array.isArray(payload.tools)
+      ? compact
+        ? []
+        : payload.tools
+      : translateWebSearch
+        ? payload.tools.filter((tool) => !(record(tool) && tool.type === "web_search"))
+        : payload.tools;
+  const { codec, tools } = prepareTools(
+    codecToolsInput,
+    route.toolPolicy.tool_search === "translate",
+    brokerWebSearch,
+  );
+  const nativeWebSearch =
+    !compact &&
+    translateWebSearch &&
+    record(webSearchDeclaration) &&
+    webSearchDeclaration.external_web_access !== false &&
+    payload.tool_choice !== "none";
   const systemParts: Json[] =
     typeof payload.instructions === "string" && payload.instructions
       ? [{ text: payload.instructions }]
@@ -356,8 +372,9 @@ export function prepareGemini(
         break;
       }
       case "web_search_call":
-        // The encrypted broker marker restores Gemini's functionCall and functionResponse.
-        pendingWebSearchCalls++;
+        // Brokered web_search restores Gemini's functionCall and functionResponse via the encrypted marker.
+        // Native Google Search grounding runs server-side and has no broker replay marker.
+        if (brokerWebSearch) pendingWebSearchCalls++;
         break;
       case "function_call_output":
       case "custom_tool_call_output": {
@@ -532,25 +549,37 @@ export function prepareGemini(
 
   const body: Json = { contents, generationConfig };
   if (systemParts.length) body.systemInstruction = { parts: systemParts };
-  if (tools.length) {
-    body.tools = [{ functionDeclarations: tools.map((t) => t.schema) }];
-    const choice = payload.tool_choice;
-    if (choice === "none") {
-      body.toolConfig = { functionCallingConfig: { mode: "NONE" } };
-    } else if (choice === "required") {
-      body.toolConfig = { functionCallingConfig: { mode: "ANY" } };
-    } else if (record(choice)) {
-      if (!["function", "custom", "tool_search", "web_search"].includes(String(choice.type)))
-        fail("Unsupported tool_choice");
-      const chosen = codec.resolve(choice);
-      if (!tools.some((t) => t.wire === chosen.wire)) fail("tool_choice names an unknown tool");
-      body.toolConfig = {
-        functionCallingConfig: {
-          mode: "ANY",
-          allowedFunctionNames: [chosen.wire],
-        },
-      };
+  const geminiTools: Json[] = [];
+  if (tools.length) geminiTools.push({ functionDeclarations: tools.map((t) => t.schema) });
+  if (nativeWebSearch) geminiTools.push({ googleSearch: {} });
+  if (geminiTools.length) {
+    body.tools = geminiTools;
+    const toolConfig: Json = {};
+    if (nativeWebSearch && tools.length) {
+      toolConfig.includeServerSideToolInvocations = true;
     }
+    if (tools.length) {
+      const choice = payload.tool_choice;
+      if (choice === "none") {
+        toolConfig.functionCallingConfig = { mode: "NONE" };
+      } else if (choice === "required") {
+        toolConfig.functionCallingConfig = { mode: "ANY" };
+      } else if (record(choice)) {
+        if (choice.type === "web_search" && nativeWebSearch) {
+          // Native Google Search grounding is already enabled in body.tools.
+        } else {
+          if (!["function", "custom", "tool_search", "web_search"].includes(String(choice.type)))
+            fail("Unsupported tool_choice");
+          const chosen = codec.resolve(choice);
+          if (!tools.some((t) => t.wire === chosen.wire)) fail("tool_choice names an unknown tool");
+          toolConfig.functionCallingConfig = {
+            mode: "ANY",
+            allowedFunctionNames: [chosen.wire],
+          };
+        }
+      }
+    }
+    if (Object.keys(toolConfig).length) body.toolConfig = toolConfig;
   }
 
   if (compact) {
