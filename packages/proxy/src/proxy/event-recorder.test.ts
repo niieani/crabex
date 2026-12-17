@@ -125,6 +125,7 @@ describe("EventRecorder usage attribution", () => {
           kind: "gateway-http",
           url: "https://gateway.example.test/v1/responses",
         },
+        requestErrorContext: { model: "test-model", status: 400 },
       },
     );
 
@@ -135,6 +136,7 @@ describe("EventRecorder usage attribution", () => {
       errorSummary: {
         eventType: "error",
         status: 400,
+        model: "test-model",
         message:
           "The 'gpt-5.6-sol' model is not supported when using Codex with a ChatGPT account.",
       },

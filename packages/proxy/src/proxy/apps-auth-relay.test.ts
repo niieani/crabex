@@ -170,7 +170,7 @@ describe("Apps authentication relay", () => {
       }),
     );
     const pending = relay.authenticate(new Request("http://localhost/backend-api/ps/mcp"));
-    await vi.advanceTimersByTimeAsync(5_000);
+    vi.advanceTimersByTime(5_000);
     const response = await pending;
     expect(response).toBeInstanceOf(Response);
     expect((response as Response).status).toBe(503);

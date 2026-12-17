@@ -307,6 +307,9 @@ export class NativeRoutedAgentsBridge {
   private readonly scope: string;
   private readonly registry: RoutedAgentRegistry;
   private readonly callerPath: string | undefined;
+  private offered = false;
+  private offeredModel?: string;
+  private completedId?: string;
 
   constructor(
     models: (string | RoutedAgentModel)[],
@@ -330,14 +333,30 @@ export class NativeRoutedAgentsBridge {
     this.callerPath = callerPath;
   }
 
-  request(payload: JsonObject): JsonObject {
+  request(payload: JsonObject, previous?: NativeRoutedAgentsBridge): JsonObject {
     if (this.models.length === 0) return payload;
+    if (typeof payload.model === "string") this.offeredModel = payload.model;
+    // A native WebSocket continuation may omit declarations from the completed
+    // response it chains to. Only inherit an offer from that exact request.
+    if (
+      previous?.offered &&
+      previous.completedId !== undefined &&
+      payload.previous_response_id === previous.completedId &&
+      previous.scope === this.scope &&
+      previous.callerPath === this.callerPath &&
+      this.offeredModel !== undefined &&
+      previous.offeredModel === this.offeredModel &&
+      (!Array.isArray(payload.tools) || payload.tools.length === 0)
+    ) {
+      this.offered = true;
+    }
     const targets = this.registry.routedTargets(this.scope, this.models);
     let changed = false;
     let tools = payload.tools;
     if (Array.isArray(tools)) {
       const variant = variantTools(tools, this.models, targets, this.description, this.steering);
       if (variant !== undefined) {
+        this.offered = true;
         tools = variant;
         changed = true;
       }
@@ -355,6 +374,7 @@ export class NativeRoutedAgentsBridge {
             this.steering,
           );
           if (variant !== undefined) {
+            this.offered = true;
             changed = true;
             return {
               ...raw,
@@ -372,7 +392,14 @@ export class NativeRoutedAgentsBridge {
         ) {
           const mapped: JsonObject = { ...raw, namespace: "routed_agents" };
           delete mapped.encrypted_function_args;
-          this.observeCall(mapped);
+          try {
+            this.observeCall(mapped);
+          } catch (error) {
+            if (!(error instanceof RoutedAgentsError)) throw error;
+            // The empty marker also occurs on native calls in replayed history.
+            // Only restore calls that still qualify for the routed namespace.
+            return raw;
+          }
           changed = true;
           return mapped;
         }
@@ -382,6 +409,7 @@ export class NativeRoutedAgentsBridge {
       });
     }
     if (!changed) return payload;
+    if (!this.offered) return { ...payload, tools, input };
     const existingInstructions =
       typeof payload.instructions === "string" ? payload.instructions : "";
     const instructions = existingInstructions.includes(this.hint)
@@ -391,7 +419,7 @@ export class NativeRoutedAgentsBridge {
   }
 
   event(data: string): string {
-    if (this.models.length === 0) return data;
+    if (!this.offered) return data;
     let value: unknown;
     try {
       value = JSON.parse(data);
@@ -414,9 +442,10 @@ export class NativeRoutedAgentsBridge {
   }
 
   response(value: unknown): unknown {
-    if (!record(value) || !Array.isArray(value.output) || this.models.length === 0) return value;
+    if (!this.offered || !record(value) || !Array.isArray(value.output)) return value;
     const originalOutput = value.output;
     const output = originalOutput.map((item) => (record(item) ? this.codexItem(item, true) : item));
+    if (typeof value.id === "string" && value.id.length > 0) this.completedId = value.id;
     return output.some((item, index) => item !== originalOutput[index])
       ? { ...value, output }
       : value;

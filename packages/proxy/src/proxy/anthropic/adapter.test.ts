@@ -209,6 +209,7 @@ describe("Anthropic protocol", () => {
         tools: [search, discovered],
         input: [
           { role: "user", content: "Find an inventory tool" },
+          { type: "configuration_update" },
           {
             type: "tool_search_call",
             call_id: "search_1",
@@ -251,7 +252,7 @@ describe("Anthropic protocol", () => {
         content: [
           {
             type: "tool_result",
-            content: [{ text: expect.stringContaining("inventory.lookup_item") }],
+            content: [{ text: expect.stringContaining(`${lookup.wire}: Look up a SKU`) }],
           },
         ],
       },
@@ -743,6 +744,66 @@ describe("Anthropic protocol", () => {
       ),
     ).toThrow("Orphaned");
   });
+  it("replays completed tool results alongside explicitly interrupted calls", () => {
+    const call = {
+      type: "function_call",
+      name: "read_sample",
+      call_id: "finished",
+      arguments: "{}",
+      status: "completed",
+    };
+    const interrupted = {
+      ...call,
+      call_id: "interrupted",
+      arguments: '{"partial":',
+      status: "in_progress",
+    };
+    const result = { type: "function_call_output", call_id: "finished", output: "sample" };
+    const latest = { role: "user", content: "Continue after the interruption" };
+    const prepared = prepareAnthropic(
+      { ...base, input: [...base.input, call, interrupted, result, latest] },
+      route,
+      key,
+    );
+    expect(prepared.body.messages).toMatchObject([
+      { role: "user" },
+      { role: "assistant", content: [{ type: "tool_use", id: "finished" }] },
+      {
+        role: "user",
+        content: [
+          { type: "tool_result", tool_use_id: "finished", content: [{ text: "sample" }] },
+          { type: "text", text: latest.content },
+        ],
+      },
+    ]);
+    expect(JSON.stringify(prepared.body.system)).toContain("Their outcomes are unknown");
+    expect(() =>
+      prepareAnthropic(
+        { ...base, input: [...base.input, call, latest] },
+        route,
+        key,
+      ),
+    ).toThrow("Tool call/result IDs do not match");
+  });
+  it("reads installed and legacy replay state without accepting a different upstream", () => {
+    const installedScope = JSON.stringify(["anthropic", route.upstream.href]);
+    const legacyScope = JSON.stringify([route.model.slug, route.upstream.href]);
+    const state = { kind: "compaction", summary: "saved context" };
+    for (const scope of [installedScope, legacyScope]) {
+      const item = {
+        type: "compaction",
+        encrypted_content: new AnthropicEnvelope(key, scope).seal(state),
+      };
+      const payload = { ...base, input: [item, ...base.input] };
+      expect(JSON.stringify(prepareAnthropic(payload, route, key).body.messages)).toContain(
+        "saved context",
+      );
+      expect(() =>
+        prepareAnthropic(payload, { ...route, upstream: new URL("https://other.test/") }, key),
+      ).toThrow("Cannot decrypt");
+    }
+  });
+
   it("persists an authenticated key with rotation-independent replay", async () => {
     const dir = await mkdtemp(join(tmpdir(), "anthropic-key-"));
     try {
@@ -769,6 +830,7 @@ afterEach(async () => {
 async function fixture() {
   const seen: { body: Json; headers: Headers; path: string }[] = [];
   let reply = message([{ type: "text", text: "audit-ok" }]);
+  const nextReplies: Response[] = [];
   const gateway = Bun.serve({
     port: 0,
     async fetch(request) {
@@ -777,7 +839,7 @@ async function fixture() {
         headers: request.headers,
         path: new URL(request.url).pathname,
       });
-      return Response.json(reply);
+      return nextReplies.shift() ?? Response.json(reply);
     },
   });
   closeables.push(() => gateway.stop(true));
@@ -797,12 +859,65 @@ async function fixture() {
   return {
     seen,
     start,
+    setNextReply(...responses: Response[]) {
+      nextReplies.push(...responses);
+    },
     setReply(value: typeof reply) {
       reply = value;
     },
   };
 }
 describe("Anthropic proxy integration", () => {
+  it("retries an explicit disabled-thinking rejection with between-tools thinking", async () => {
+    const f = await fixture();
+    const proxy = await f.start();
+    f.setNextReply(Response.json({
+      error: {
+        message: 'To turn thinking off on this model, send "thinking": {"type": "between_tools"} instead of {"type": "disabled"}.',
+      },
+    }, { status: 400 }));
+    const response = await fetch(`${proxy.origin}/backend-api/codex/responses`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        ...base,
+        model: route.model.slug,
+        stream: false,
+        reasoning: { effort: "none" },
+      }),
+    });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ output: [{ content: [{ text: "audit-ok" }] }] });
+    expect(f.seen.map(({ body }) => body.thinking)).toEqual([
+      { type: "disabled" },
+      { type: "between_tools" },
+    ]);
+  });
+
+  it.each([false, true])("limits the thinking retry when the provider hint matches: %s", async (matches) => {
+    const f = await fixture();
+    const proxy = await f.start();
+    const hint = 'To turn thinking off, send "thinking": {"type": "between_tools"} instead of {"type": "disabled"}.';
+    const message = matches ? hint : "Invalid messages";
+    const reject = () => Response.json({ error: { message } }, { status: 400 });
+    f.setNextReply(reject(), reject());
+    const response = await fetch(`${proxy.origin}/backend-api/codex/responses`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        ...base,
+        model: route.model.slug,
+        stream: false,
+        reasoning: { effort: "none" },
+      }),
+    });
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ error: { message } });
+    expect(f.seen.map(({ body }) => body.thinking)).toEqual(
+      matches ? [{ type: "disabled" }, { type: "between_tools" }] : [{ type: "disabled" }],
+    );
+  });
+
   it("routes HTTP and legacy compaction, resuming the saved summary on a new proxy", async () => {
     const f = await fixture();
     const proxy = await f.start();
@@ -881,5 +996,49 @@ describe("Anthropic proxy integration", () => {
     });
     const events = await Array.fromAsync(parseSseEvents(response.body!));
     expect(JSON.parse(events.at(-1)!).response.output[0].type).toBe("compaction");
+  });
+
+  it("interrupts a bridged stream and accepts the next turn on the same socket", async () => {
+    const f = await fixture();
+    const proxy = await f.start();
+    const ws = new WebSocket(`${proxy.origin.replace("http:", "ws:")}/backend-api/codex/responses`);
+    closeables.push(() => ws.close());
+    await new Promise<void>((resolve, reject) => {
+      ws.onopen = () => resolve();
+      ws.onerror = reject;
+    });
+    f.setNextReply(new Response(new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode(
+          'data: {"type":"message_start","message":{"usage":{}}}\n\n' +
+          'data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}\n\n',
+        ));
+      },
+    }), { headers: { "content-type": "text/event-stream" } }));
+    const create = JSON.stringify({ ...base, type: "response.create", model: route.model.slug });
+    const interrupt = JSON.stringify({ type: "response.interrupt" });
+    const result = await new Promise<Json>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error("WS interrupt timeout")), 3000);
+      let cancelled = false;
+      ws.onmessage = ({ data }) => {
+        const event = JSON.parse(String(data));
+        if (event.type === "response.created" && !cancelled) ws.send(interrupt);
+        if (event.type === "error" && event.status === 499 && !cancelled) {
+          cancelled = true;
+          ws.send(create);
+        } else if (event.type === "error" || event.type === "response.failed") {
+          clearTimeout(timer);
+          reject(new Error(JSON.stringify(event)));
+        } else if (event.type === "response.completed") {
+          clearTimeout(timer);
+          if (cancelled) resolve(event);
+          else reject(new Error("Response completed before it was interrupted"));
+        }
+      };
+      ws.send(interrupt);
+      ws.send(create);
+    });
+    expect(result).toMatchObject({ response: { output: [{ content: [{ text: "audit-ok" }] }] } });
+    expect(f.seen).toHaveLength(2);
   });
 });

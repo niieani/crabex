@@ -4,6 +4,18 @@ import { prepareAnthropic } from "./request.ts";
 import { anthropicEvents, eventsResponse } from "./response.ts";
 import { brokeredAnthropicEvents, type BrokerContext } from "./broker.ts";
 
+async function errorMessage(response: Response): Promise<string> {
+  const text = await response.text();
+  try {
+    const body: unknown = JSON.parse(text);
+    if (record(body) && record(body.error) && typeof body.error.message === "string")
+      return body.error.message;
+  } catch {
+    // Some gateways return plain text.
+  }
+  return text;
+}
+
 /** Fetch-compatible seam: upstream attempts return Responses, before retry/commit inspection. */
 export function anthropicFetch(
   route: ModelRoute,
@@ -33,28 +45,33 @@ export function anthropicFetch(
       if (route.anthropic?.drop_mismatched_thinking)
         beta.add("thinking-binding-controls-2026-08-01");
       if (beta.size) headers.set("anthropic-beta", [...beta].join(","));
-      const response = await fetch(url, {
+      const send = () => fetch(url, {
         method: "POST",
         headers,
         body: JSON.stringify(prepared.body),
         signal,
         redirect: "manual",
       });
+      let response = await send();
+      let failure = response.ok ? undefined : await errorMessage(response);
+      // This validation error rejects the request before generation. Retry once
+      // with the alternate off mode without changing the model or sending tool calls.
+      if (
+        response.status === 400 &&
+        record(prepared.body.thinking) &&
+        prepared.body.thinking.type === "disabled" &&
+        failure?.includes('send "thinking": {"type": "between_tools"} instead of {"type": "disabled"}')
+      ) {
+        prepared.body.thinking = { type: "between_tools" };
+        response = await send();
+        failure = response.ok ? undefined : await errorMessage(response);
+      }
       if (!response.ok) {
-        const text = await response.text();
-        let message = text;
-        try {
-          const body: unknown = JSON.parse(text);
-          if (record(body) && record(body.error) && typeof body.error.message === "string")
-            message = body.error.message;
-        } catch {
-          /* retain upstream error */
-        }
         return Response.json(
           {
             error: {
               code: response.status === 429 ? "rate_limit_exceeded" : "upstream_error",
-              message,
+              message: failure,
             },
           },
           { status: response.status },

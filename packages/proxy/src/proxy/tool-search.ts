@@ -117,21 +117,28 @@ function validDeclaration(value: unknown): value is JsonObject {
 }
 
 /** Brief result text; the complete discovered schemas are injected as declarations. */
-export function toolSearchResultText(item: JsonObject): string {
+export function toolSearchResultText(
+  item: JsonObject,
+  wireName?: (name: string, namespace?: string) => string | undefined,
+): string {
   if (item.status !== "completed")
     return `Tool discovery ${typeof item.status === "string" ? item.status : "failed"}.`;
   const names: string[] = [];
   const tools = Array.isArray(item.tools) ? item.tools : [];
+  function describe(tool: JsonObject, name: string, namespace?: string): void {
+    const label = wireName ? wireName(name, namespace) : namespace ? `${namespace}.${name}` : name;
+    if (label !== undefined) names.push(describeTool(label, tool));
+  }
   for (const tool of tools) {
     if (!record(tool)) continue;
     if (tool.type === "namespace" && Array.isArray(tool.tools)) {
       for (const child of tool.tools) {
         if (record(child) && typeof child.name === "string") {
-          names.push(describeTool(`${String(tool.name)}.${child.name}`, child));
+          describe(child, child.name, String(tool.name));
         }
       }
     } else if (typeof tool.name === "string") {
-      names.push(describeTool(tool.name, tool));
+      describe(tool, tool.name);
     }
   }
   const result = names.length

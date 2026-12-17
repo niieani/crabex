@@ -43,6 +43,7 @@ export interface ToolCodec {
   readonly declarations: JsonObject[];
   resolve(item: JsonObject): MappedTool;
   byWire(name: unknown, namespace?: unknown): MappedTool | undefined;
+  lookup(name: unknown): MappedTool | undefined;
   encode(item: JsonObject): WireToolCall;
   /** Omit input for a stream's added item; decode assembled input when the call completes. */
   decode(call: WireToolCall): JsonObject;
@@ -296,6 +297,17 @@ export function createToolCodec(input: unknown, transforms: ToolTransforms): Too
     return tools.find((tool) => tool.wire === name && tool.wireNamespace === namespace);
   }
 
+  function lookup(name: unknown): MappedTool | undefined {
+    if (typeof name !== "string" || !name) return undefined;
+    const exact = byWire(name);
+    if (exact || transforms.namespace !== "flatten") return exact;
+    // Older discovery results used a qualified display name in place of the wire name.
+    const aliases = tools.filter(
+      (tool) => tool.namespace && `${tool.namespace}.${tool.name}` === name,
+    );
+    return aliases.length === 1 ? aliases[0] : undefined;
+  }
+
   function encode(item: JsonObject): WireToolCall {
     const tool = resolve(item);
     let args: unknown;
@@ -381,7 +393,7 @@ export function createToolCodec(input: unknown, transforms: ToolTransforms): Too
     return item;
   }
 
-  return { tools, declarations, resolve, byWire, encode, decode };
+  return { tools, declarations, resolve, byWire, lookup, encode, decode };
 }
 
 function requireCallId(value: unknown): string {

@@ -287,4 +287,25 @@ describe("tool codec", () => {
       }),
     ).toThrow("Invalid JSON arguments for read");
   });
+
+  it("resolves the wire name and legacy qualified alias without adopting unknown tools", () => {
+    const codec = createToolCodec(
+      [
+        {
+          type: "namespace",
+          name: "mcp__codex_apps__slack",
+          tools: [
+            { type: "function", name: "_slack_list_user_channels", parameters: { type: "object" } },
+            { type: "function", name: "_slack_read_channel", parameters: { type: "object" } },
+          ],
+        },
+      ],
+      { namespace: "flatten", custom: "wrap", union: "wrap" },
+    );
+    const want = codec.tools.find((tool) => tool.name === "_slack_list_user_channels")!;
+    expect(codec.lookup(want.wire)).toBe(want);
+    expect(codec.lookup("mcp__codex_apps__slack._slack_list_user_channels")).toBe(want);
+    expect(codec.lookup("other._slack_list_user_channels")).toBeUndefined();
+    expect(codec.lookup("mcp__codex_apps__slack._not_a_tool")).toBeUndefined();
+  });
 });

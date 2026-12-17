@@ -52,6 +52,7 @@ describe("native routed-agent variant", () => {
     const send = item("send_message", "call_send", { target: "worker", message: "Hello" });
 
     const routedCaller = new NativeRoutedAgentsBridge(models, scope, registry, "/root/a");
+    routedCaller.request({ tools: [collaboration] });
     expect(
       JSON.parse(routedCaller.event(event("response.output_item.done", send))).item,
     ).toMatchObject({
@@ -59,10 +60,12 @@ describe("native routed-agent variant", () => {
       encrypted_function_args: [],
     });
     const nativeCaller = new NativeRoutedAgentsBridge(models, scope, registry, "/root/b");
+    nativeCaller.request({ tools: [collaboration] });
     expect(() => nativeCaller.event(event("response.output_item.done", send))).toThrow(
       'target "worker" is not a known plaintext-class agent',
     );
     const unknownCaller = new NativeRoutedAgentsBridge(models, scope, registry);
+    unknownCaller.request({ tools: [collaboration] });
     expect(() => unknownCaller.event(event("response.output_item.done", send))).toThrow(
       'cannot resolve relative target "worker" without a caller path',
     );
@@ -213,6 +216,66 @@ describe("native routed-agent variant", () => {
       event("response.output_item.done", item("spawn_agent", "x", {})),
     );
   });
+
+  it("preserves native history with an empty encrypted-args marker", () => {
+    const registry = new RoutedAgentRegistry();
+    const bridge = new NativeRoutedAgentsBridge(models, scope, registry);
+    bridge.request({ tools: [collaboration] });
+    const historical = {
+      ...item("spawn_agent", "native", { task_name: "review", message: "Review synthetic input" }),
+      namespace: "collaboration",
+      encrypted_function_args: [],
+    };
+    const routed = item("spawn_agent", "routed", {
+      task_name: "worker",
+      message: "Reply OK",
+      model: models[0],
+    });
+    const routedReplay = JSON.parse(bridge.event(event("response.output_item.done", routed))).item;
+    const result = bridge.request({ tools: [collaboration], input: [historical, routedReplay] });
+    expect(result.input).toEqual([historical, routed]);
+    expect(() =>
+      bridge.event(event("response.output_item.done", { ...historical, namespace: "routed_agents" })),
+    ).toThrow("requires a configured routed model");
+  });
+
+  it("does not claim calls to a namespace the adapter did not offer", () => {
+    const bridge = new NativeRoutedAgentsBridge(models, scope, new RoutedAgentRegistry());
+    const declaredByCaller = { type: "namespace", name: "routed_agents", tools: [] };
+    const request = { tools: [declaredByCaller], input: [] };
+    expect(bridge.request(request)).toBe(request);
+    const spawn = item("spawn_agent", "call_original", {});
+    const upstream = event("response.output_item.done", spawn);
+    expect(bridge.event(upstream)).toBe(upstream);
+    const response = { output: [spawn] };
+    expect(bridge.response(response)).toBe(response);
+  });
+
+  it("inherits the offer only from a matching completed same-model continuation", () => {
+    const registry = new RoutedAgentRegistry();
+    const model = "gpt-test";
+    const initial = new NativeRoutedAgentsBridge(models, scope, registry, "/root");
+    initial.request({ model, tools: [collaboration] });
+    initial.response({ id: "resp_offered", output: [] });
+    const spawn = item("spawn_agent", "call_next", {
+      model: models[0], task_name: "next", message: "Synthetic test",
+    });
+    const upstream = event("response.output_item.done", spawn);
+    const delta = { model, previous_response_id: "resp_offered", input: [] };
+    const next = new NativeRoutedAgentsBridge(models, scope, registry, "/root");
+    expect(next.request(delta, initial)).toBe(delta);
+    expect(JSON.parse(next.event(upstream)).item.namespace).toBe("collaboration");
+    for (const [changedScope, changedPayload] of [
+      ["other-thread", delta],
+      [scope, { ...delta, model: "different-model" }],
+      [scope, { ...delta, previous_response_id: "resp_other" }],
+      [scope, { ...delta, tools: [{ type: "namespace", name: "routed_agents", tools: [] }] }],
+    ] as const) {
+      const unrelated = new NativeRoutedAgentsBridge(models, changedScope, registry, "/root");
+      unrelated.request(changedPayload, initial);
+      expect(unrelated.event(upstream)).toBe(upstream);
+    }
+  });
 });
 
 describe("routed-agent registry", () => {
@@ -290,6 +353,7 @@ describe("routed-agent registry", () => {
       second,
       second.callerPath(childHeaders, { input: [] }),
     );
+    bridge.request({ tools: [collaboration] });
     const mapped = JSON.parse(
       bridge.event(
         event(

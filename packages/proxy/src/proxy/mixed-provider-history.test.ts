@@ -94,6 +94,21 @@ describe("mixed-provider history", () => {
     ).toBe(payload);
   });
 
+  it("drops foreign opaque reasoning on an ordinary switch to Anthropic", () => {
+    const user = { type: "message", role: "user", content: "Continue the chat" };
+    const foreign = { type: "reasoning", encrypted_content: "gAAAA-native" };
+    const own = { type: "reasoning", encrypted_content: "acta1:own" };
+    expect(
+      sanitizeMixedProviderHistory({ input: [foreign, own, user] }, { target: "anthropic" }).input,
+    ).toEqual([own, user]);
+    expect(() =>
+      sanitizeMixedProviderHistory(
+        { input: [{ ...foreign, type: "compaction" }, user] },
+        { target: "anthropic" },
+      ),
+    ).toThrow("opaque compaction");
+  });
+
   it("keeps a child's own reasoning when a later follow-up adds another NEW_TASK", () => {
     const own = { type: "reasoning", encrypted_content: "gAAAA-child" };
     const followup = {
