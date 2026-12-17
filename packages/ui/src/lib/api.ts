@@ -9,6 +9,7 @@ import type {
   ModelRouteSet,
   ModelsFixture,
   LiveRequestsSnapshot,
+  RouteSourceStatus,
   RoutingTelemetry,
   TransformationSet,
   TransformationTelemetry,
@@ -158,6 +159,25 @@ export async function putModelRoutes(set: ModelRouteSet): Promise<ModelRouteSet>
 export async function getModelRouteEnvStatus(): Promise<Record<string, boolean>> {
   const response = await request(`${API}/model-routes/env-status`);
   return ((await response.json()) as { env: Record<string, boolean> }).env;
+}
+
+export async function getRouteSources(): Promise<RouteSourceStatus[]> {
+  const response = await request(`${API}/route-sources`);
+  return ((await response.json()) as { sources: RouteSourceStatus[] }).sources;
+}
+
+export async function refreshRouteSources(): Promise<RouteSourceStatus[]> {
+  const response = await request(`${API}/route-sources/refresh`, { method: "POST" });
+  return ((await response.json()) as { sources: RouteSourceStatus[] }).sources;
+}
+
+export async function refreshRouteSource(
+  id: string,
+): Promise<{ source: RouteSourceStatus; sources: RouteSourceStatus[] }> {
+  const response = await request(`${API}/route-sources/${encodeURIComponent(id)}/refresh`, {
+    method: "POST",
+  });
+  return (await response.json()) as { source: RouteSourceStatus; sources: RouteSourceStatus[] };
 }
 
 export async function getModelsFixture(): Promise<ModelsFixture> {

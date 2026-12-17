@@ -14,6 +14,8 @@ import type { ModelRouteConfig, ModelRouteSetData } from "../routing/model-route
 import { StatsStore } from "../recording/stats-store.ts";
 import { createLocalApi } from "./local-api.ts";
 import { openProxyConfigStore } from "../config/proxy-config-store.ts";
+import { openModelRouteStore } from "../config/model-route-store.ts";
+import { openRouteSourceManager } from "../config/route-source-manager.ts";
 import { allowedToolActions } from "../routing/tool-policy.ts";
 
 const routeConfigs: ModelRouteConfig[] = [
@@ -1072,5 +1074,224 @@ it("previews the standalone workaround with cached organisation policy", async (
     upstreamObservedAt: "now",
     workaround,
     bundle: { config_toml: { enterprise_managed: [workaround.fragment, remote] } },
+  });
+});
+
+describe("route sources local API", () => {
+  it("rejects route_sources edits through PUT /__crabex/api/proxy-config", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "crabex-api-route-sources-guard-"));
+    const configPath = join(dir, "config.json");
+    const proxyConfig = await openProxyConfigStore(configPath);
+    const sources = stubSources({});
+    const api = createLocalApi({
+      snapshots: { list: async () => [], preview: async () => undefined },
+      transformations: {
+        get: () => ({ version: 1, transformations: [] }),
+        replace: async () => {},
+      },
+      ...sources,
+      proxyConfig,
+    });
+
+    const response = await api.handle(
+      new Request("http://localhost/__crabex/api/proxy-config", {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          version: 1,
+          route_sources: [{ id: "injected", command: ["echo", "{}"] }],
+        }),
+      }),
+    );
+
+    expect(response?.status).toBe(400);
+    expect(((await response!.json()) as { error: string }).error).toContain(configPath);
+    expect(proxyConfig.get().route_sources).toBeUndefined();
+  });
+
+  it("exposes route-sources status/refresh and persists enable/priority overrides across refreshes", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "crabex-api-route-sources-"));
+    const modelRoutesPath = join(dir, "model-routes.json");
+    const cachePath = join(dir, "route-sources-cache.json");
+    const sourcePayloadPath = join(dir, "source-payload.json");
+
+    const sourcePayload = {
+      version: 1,
+      routes: [
+        {
+          authorization_env: "SYNCED_API_KEY",
+          upstream: "https://gateway.example/v1",
+          upstream_model: "synced-alpha",
+          model: {
+            slug: "synced-alpha",
+            template_slug: "gpt-6-astra",
+            display_name: "Synced Alpha",
+            description: "Synced alpha route",
+            priority: 1,
+          },
+        },
+        {
+          authorization_env: "SYNCED_API_KEY",
+          upstream: "https://gateway.example/v1",
+          upstream_model: "synced-beta",
+          model: {
+            slug: "synced-beta",
+            template_slug: "gpt-6-astra",
+            display_name: "Synced Beta",
+            description: "Synced beta route",
+            priority: 2,
+          },
+        },
+      ],
+    };
+    await writeFile(sourcePayloadPath, JSON.stringify(sourcePayload));
+
+    const modelRoutes = await openModelRouteStore(modelRoutesPath);
+    const routeSources = await openRouteSourceManager({
+      cachePath,
+      sources: [
+        {
+          id: "catalog-gateway",
+          command: [
+            process.execPath,
+            "-e",
+            `process.stdout.write(require("node:fs").readFileSync(${JSON.stringify(sourcePayloadPath)}, "utf8"))`,
+          ],
+          refresh_interval_sec: 0,
+        },
+        {
+          id: "disabled-source",
+          command: [process.execPath, "-e", 'process.stdout.write("{}")'],
+          enabled: false,
+          refresh_interval_sec: 0,
+        },
+      ],
+    });
+    const sources = stubSources({});
+    const api = createLocalApi({
+      snapshots: { list: async () => [], preview: async () => undefined },
+      transformations: {
+        get: () => ({ version: 1, transformations: [] }),
+        replace: async () => {},
+      },
+      ...sources,
+      modelRoutes,
+      routeSources,
+    });
+
+    try {
+      // Trigger refresh all
+      const refreshed = await api.handle(
+        new Request("http://localhost/__crabex/api/route-sources/refresh", { method: "POST" }),
+      );
+      expect(refreshed?.status).toBe(200);
+      const refreshedBody = (await refreshed!.json()) as {
+        sources: Array<{ id: string; route_count: number; last_error: string | null }>;
+      };
+      expect(refreshedBody.sources).toMatchObject([
+        { id: "catalog-gateway", route_count: 2, last_error: null },
+        { id: "disabled-source", route_count: 0, last_error: null },
+      ]);
+
+      // GET /__crabex/api/route-sources
+      const listedSources = await api.handle(
+        new Request("http://localhost/__crabex/api/route-sources"),
+      );
+      expect(listedSources?.status).toBe(200);
+      expect(((await listedSources!.json()) as { sources: unknown[] }).sources).toHaveLength(2);
+
+      // Unknown source returns 404; disabled source returns 400
+      expect(
+        (
+          await api.handle(
+            new Request("http://localhost/__crabex/api/route-sources/missing/refresh", {
+              method: "POST",
+            }),
+          )
+        )?.status,
+      ).toBe(404);
+      expect(
+        (
+          await api.handle(
+            new Request("http://localhost/__crabex/api/route-sources/disabled-source/refresh", {
+              method: "POST",
+            }),
+          )
+        )?.status,
+      ).toBe(400);
+
+      // GET /__crabex/api/model-routes includes source badge info
+      const initialRoutes = (await (await api.handle(
+        new Request("http://localhost/__crabex/api/model-routes"),
+      ))!.json()) as {
+        routes: Array<ModelRouteConfig & { source?: string }>;
+      };
+      expect(initialRoutes.routes.map((r) => [r.model.slug, r.source, r.model.priority])).toEqual([
+        ["synced-alpha", "catalog-gateway", 1],
+        ["synced-beta", "catalog-gateway", 2],
+      ]);
+
+      // env-status includes env vars from synced routes
+      const envStatus = (await (await api.handle(
+        new Request("http://localhost/__crabex/api/model-routes/env-status"),
+      ))!.json()) as { env: Record<string, boolean> };
+      expect(Object.hasOwn(envStatus.env, "SYNCED_API_KEY")).toBe(true);
+
+      // Disable synced-alpha and move synced-beta above it via PUT /__crabex/api/model-routes
+      const updated = await api.handle(
+        new Request("http://localhost/__crabex/api/model-routes", {
+          method: "PUT",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            version: 1,
+            routes: [
+              {
+                ...initialRoutes.routes[1]!,
+                model: { ...initialRoutes.routes[1]!.model, priority: 1 },
+              },
+              {
+                ...initialRoutes.routes[0]!,
+                enabled: false,
+                model: { ...initialRoutes.routes[0]!.model, priority: 2 },
+              },
+            ],
+          }),
+        }),
+      );
+      expect(updated?.status).toBe(200);
+
+      // Local model-routes.json stays clean (no synced routes copied into routes[])
+      expect(modelRoutes.get()).toEqual({
+        routes: [],
+        adjustments: [],
+        fixture_pins: [],
+        source_overrides: {
+          "synced-beta": { priority: 1 },
+          "synced-alpha": { enabled: false, priority: 2 },
+        },
+      });
+
+      // Refresh single source again — overrides must persist!
+      const singleRefresh = await api.handle(
+        new Request("http://localhost/__crabex/api/route-sources/catalog-gateway/refresh", {
+          method: "POST",
+        }),
+      );
+      expect(singleRefresh?.status).toBe(200);
+
+      const afterRefresh = (await (await api.handle(
+        new Request("http://localhost/__crabex/api/model-routes"),
+      ))!.json()) as {
+        routes: Array<ModelRouteConfig & { source?: string }>;
+      };
+      expect(
+        afterRefresh.routes.map((r) => [r.model.slug, r.enabled ?? true, r.model.priority]),
+      ).toEqual([
+        ["synced-beta", true, 1],
+        ["synced-alpha", false, 2],
+      ]);
+    } finally {
+      await routeSources.close();
+    }
   });
 });

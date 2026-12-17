@@ -5,7 +5,7 @@ import {
   createBrowserWorkaroundSource,
 } from "./config/browser-workaround.ts";
 
-import { dirname } from "node:path";
+import { dirname, join } from "node:path";
 
 import { parseCliOptions } from "./cli/options.ts";
 import { MANAGED_SERVICE_ENV, readTls, syncProxyStartupCodexCa, tlsStatus } from "./service/tls.ts";
@@ -17,6 +17,10 @@ import { migrateLocalDataDirectory } from "./config/legacy-migration.ts";
 import { openProxyConfigStore } from "./config/proxy-config-store.ts";
 import { gateConfigBundleOverride, openConfigBundleStore } from "./config/config-bundle-store.ts";
 import { openModelRouteStore } from "./config/model-route-store.ts";
+import {
+  createEffectiveModelRouteStore,
+  openRouteSourceManager,
+} from "./config/route-source-manager.ts";
 import { openTransformationStore } from "./config/transformation-store.ts";
 import { openUpstreamCacheStore } from "./config/upstream-cache.ts";
 import { startReverseProxy } from "./proxy/server.ts";
@@ -133,6 +137,11 @@ async function main(): Promise<void> {
     options.modelRoutesPath,
     () => upstreamCacheStore.get().models?.body,
   );
+  const routeSourceManager = await openRouteSourceManager({
+    sources: proxyConfig.get().route_sources ?? [],
+    cachePath: join(dirname(options.modelRoutesPath), "route-sources-cache.json"),
+  });
+  const effectiveModelRoutes = createEffectiveModelRouteStore(modelRouteStore, routeSourceManager);
   const configBundleStore = await openConfigBundleStore(options.configBundlePath);
   // Overrides saved before local_policy_override existed keep being served.
   if (configBundleStore.get().enabled && !proxyConfig.get().local_policy_override) {
@@ -144,7 +153,7 @@ async function main(): Promise<void> {
     options.capturesDirectory,
     {
       upstreamCache: upstreamCacheStore,
-      modelRoutes: modelRouteStore,
+      modelRoutes: effectiveModelRoutes,
       transformations: transformationStore,
     },
     { path: options.snapshotCachePath },
@@ -190,7 +199,7 @@ async function main(): Promise<void> {
     transformationSource: { get: () => transformationStore.get().transformations },
     modelRouteSource: {
       get: () => {
-        const set = modelRouteStore.get();
+        const set = effectiveModelRoutes.get();
         return {
           routes: set.routes.map(modelRouteFromConfig),
           adjustments: set.adjustments,
@@ -218,6 +227,7 @@ async function main(): Promise<void> {
       snapshots: snapshotRepository,
       transformations: transformationStore,
       modelRoutes: modelRouteStore,
+      routeSources: routeSourceManager,
       configBundle: configBundleStore,
       upstreamCache: upstreamCacheStore,
       breakers: targetBreakers,
@@ -230,10 +240,12 @@ async function main(): Promise<void> {
     }),
   });
 
+  routeSourceManager.start();
   process.stdout.write(
     `Crabex UI & proxy: ${proxy.origin}\ncapturing to ${options.capturesDirectory} (kept ${options.captureRetentionDays} days, up to ${Math.round(options.captureMaxBytes / 1024 / 1024)} MiB)\n`,
   );
   await waitForShutdownSignal();
+  await routeSourceManager.close();
   await sharedLogin.close();
   await proxy.close();
   await captureSink.close();

@@ -4,6 +4,18 @@ import { dirname } from "node:path";
 
 import { parseListen } from "./listen-address.ts";
 
+export interface RouteSourceConfig {
+  /** Unique identifier (e.g. "company-gateway"), [a-zA-Z0-9._-]+ */
+  id: string;
+  /** Command and arguments to execute; must print `{ version: 1, routes: [...] }` JSON to stdout. */
+  command: string[];
+  enabled?: boolean; // default true
+  /** Periodic refresh interval in seconds (default 3600; 0 disables periodic polling, only startup + manual refresh). */
+  refresh_interval_sec?: number;
+  /** Command execution timeout in ms (default 30000). */
+  timeout_ms?: number;
+}
+
 export interface ProxyConfig {
   version: 1;
   appsAuthRelay: boolean;
@@ -20,6 +32,8 @@ export interface ProxyConfig {
    * `refresh` has Codex renew the login when it nears expiry while Shared Login is on.
    */
   shared_login: { enabled: boolean; listen: string; refresh: boolean };
+  /** External commands that supply model routes; only editable in the config file. */
+  route_sources?: RouteSourceConfig[];
 }
 
 const DEFAULT_SHARED_LOGIN: ProxyConfig["shared_login"] = {
@@ -79,6 +93,7 @@ export function parseProxyConfig(value: unknown): ProxyConfig {
     throw new Error(
       "invalid proxy config: routed_agents.prefer_native_spawn_models must be boolean",
     );
+  const routeSources = parseRouteSources(config.route_sources);
   return {
     version: 1,
     shared_login: parseSharedLogin(config.shared_login),
@@ -92,7 +107,64 @@ export function parseProxyConfig(value: unknown): ProxyConfig {
       instructions: (instructions as string | undefined) ?? "",
       prefer_native_spawn_models: (preferNativeSpawnModels as boolean | undefined) ?? false,
     },
+    ...(routeSources === undefined ? {} : { route_sources: routeSources }),
   };
+}
+
+const ROUTE_SOURCE_ID = /^[a-zA-Z0-9._-]+$/;
+
+function parseRouteSources(value: unknown): RouteSourceConfig[] | undefined {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value))
+    throw new Error("invalid proxy config: route_sources must be an array");
+  const seen = new Set<string>();
+  return value.map((item, index) => {
+    const label = `route_sources[${index}]`;
+    if (typeof item !== "object" || item === null || Array.isArray(item))
+      throw new Error(`invalid proxy config: ${label} must be an object`);
+    const record = item as Record<string, unknown>;
+    if (typeof record.id !== "string" || !ROUTE_SOURCE_ID.test(record.id))
+      throw new Error(`invalid proxy config: ${label}.id must match [a-zA-Z0-9._-]+`);
+    if (seen.has(record.id))
+      throw new Error(`invalid proxy config: duplicate route_sources id "${record.id}"`);
+    seen.add(record.id);
+    if (
+      !Array.isArray(record.command) ||
+      record.command.length === 0 ||
+      record.command.some((part) => typeof part !== "string") ||
+      (record.command[0] as string).trim().length === 0
+    )
+      throw new Error(
+        `invalid proxy config: ${label}.command must be a non-empty array of strings`,
+      );
+    if (record.enabled !== undefined && typeof record.enabled !== "boolean")
+      throw new Error(`invalid proxy config: ${label}.enabled must be boolean`);
+    if (
+      record.refresh_interval_sec !== undefined &&
+      (typeof record.refresh_interval_sec !== "number" ||
+        !Number.isFinite(record.refresh_interval_sec) ||
+        record.refresh_interval_sec < 0)
+    )
+      throw new Error(
+        `invalid proxy config: ${label}.refresh_interval_sec must be a non-negative number`,
+      );
+    if (
+      record.timeout_ms !== undefined &&
+      (typeof record.timeout_ms !== "number" ||
+        !Number.isFinite(record.timeout_ms) ||
+        record.timeout_ms <= 0)
+    )
+      throw new Error(`invalid proxy config: ${label}.timeout_ms must be a positive number`);
+    return {
+      id: record.id,
+      command: [...(record.command as string[])],
+      ...(record.enabled === undefined ? {} : { enabled: record.enabled }),
+      ...(record.refresh_interval_sec === undefined
+        ? {}
+        : { refresh_interval_sec: record.refresh_interval_sec }),
+      ...(record.timeout_ms === undefined ? {} : { timeout_ms: record.timeout_ms }),
+    };
+  });
 }
 
 function parseSharedLogin(value: unknown): ProxyConfig["shared_login"] {
@@ -136,6 +208,14 @@ export async function openProxyConfigStore(path: string): Promise<ProxyConfigSto
       search_broker: { ...config.search_broker },
       routed_agents: { ...config.routed_agents },
       shared_login: { ...config.shared_login },
+      ...(config.route_sources === undefined
+        ? {}
+        : {
+            route_sources: config.route_sources.map((source) => ({
+              ...source,
+              command: [...source.command],
+            })),
+          }),
     }),
     async replace(value) {
       const next = parseProxyConfig({
@@ -143,6 +223,9 @@ export async function openProxyConfigStore(path: string): Promise<ProxyConfigSto
         search_broker: value.search_broker ?? config.search_broker,
         routed_agents: value.routed_agents ?? config.routed_agents,
         shared_login: value.shared_login ?? config.shared_login,
+        ...(value.route_sources === undefined && config.route_sources !== undefined
+          ? { route_sources: config.route_sources }
+          : {}),
       });
       await mkdir(dirname(path), { recursive: true });
       const temporary = `${path}.${randomUUID()}.tmp`;

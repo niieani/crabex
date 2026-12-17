@@ -21,12 +21,15 @@ import {
   parseConfigBundleOverride,
 } from "../config/config-bundle-store.ts";
 import type { ModelRouteStore } from "../config/model-route-store.ts";
-import type { UpstreamCacheStore } from "../config/upstream-cache.ts";
 import {
-  modelRouteFromConfig,
-  parseModelRouteSet,
-  type ModelRouteSetData,
-} from "../routing/model-routes.ts";
+  resolveEffectiveModelRouteSet,
+  RouteSourceNotFoundError,
+  splitLocalModelRouteUpdate,
+  type EffectiveModelRouteSetData,
+  type RouteSourceManager,
+} from "../config/route-source-manager.ts";
+import type { UpstreamCacheStore } from "../config/upstream-cache.ts";
+import { modelRouteFromConfig } from "../routing/model-routes.ts";
 import { allowedToolActions } from "../routing/tool-policy.ts";
 import { brokerRouteEligibility } from "../proxy/search-broker.ts";
 import { modelsFixture } from "../routing/models-fixture.ts";
@@ -52,6 +55,7 @@ export function createLocalApi(options: {
   snapshots: SnapshotSource;
   transformations: TransformationStore;
   modelRoutes: ModelRouteStore;
+  routeSources?: RouteSourceManager;
   configBundle: ConfigBundleStore;
   browserWorkaround?: BrowserWorkaroundSource;
   codexConfig: CodexConfigManager;
@@ -95,6 +99,10 @@ export function createLocalApi(options: {
             if (Object.hasOwn(update, "local_policy_override"))
               throw new Error(
                 `local_policy_override can only be changed by editing ${options.proxyConfig.path}`,
+              );
+            if (Object.hasOwn(update, "route_sources"))
+              throw new Error(
+                `route_sources can only be changed by editing ${options.proxyConfig.path}`,
               );
             const current = options.proxyConfig.get();
             const routedAgentUpdate = (update as Record<string, unknown>).routed_agents;
@@ -195,19 +203,61 @@ export function createLocalApi(options: {
           await options.transformations.replace(set);
           return json(set);
         }
+        if (url.pathname === `${API_PREFIX}/route-sources` && request.method === "GET") {
+          return json({ sources: options.routeSources?.statuses() ?? [] });
+        }
+        if (url.pathname === `${API_PREFIX}/route-sources/refresh` && request.method === "POST") {
+          const sources = options.routeSources ? await options.routeSources.refreshAll() : [];
+          return json({ sources });
+        }
+        if (
+          url.pathname.startsWith(`${API_PREFIX}/route-sources/`) &&
+          url.pathname.endsWith("/refresh") &&
+          request.method === "POST"
+        ) {
+          const id = decodeURIComponent(
+            url.pathname.slice(`${API_PREFIX}/route-sources/`.length, -"/refresh".length),
+          );
+          if (id.length > 0 && !id.includes("/")) {
+            if (options.routeSources === undefined) {
+              return json({ error: `route source "${id}" not found` }, 404);
+            }
+            try {
+              const source = await options.routeSources.refresh(id);
+              return json({ source, sources: options.routeSources.statuses() });
+            } catch (error) {
+              if (error instanceof RouteSourceNotFoundError) {
+                return json({ error: error.message }, 404);
+              }
+              throw error;
+            }
+          }
+        }
         if (url.pathname === `${API_PREFIX}/model-routes` && request.method === "GET") {
-          return json(modelRoutesResponse(options.modelRoutes.get(), options));
+          const effective = resolveEffectiveModelRouteSet(
+            options.modelRoutes.get(),
+            options.routeSources?.snapshots() ?? [],
+          );
+          return json(modelRoutesResponse(effective, options));
         }
         if (url.pathname === `${API_PREFIX}/model-routes` && request.method === "PUT") {
-          const set = parseModelRouteSet(await request.json());
+          const snapshots = options.routeSources?.snapshots() ?? [];
+          const set = splitLocalModelRouteUpdate(
+            await request.json(),
+            options.modelRoutes.get(),
+            snapshots,
+          );
           validateTemplateReplacements(set, options.upstreamCache.get().models?.body);
           await options.modelRoutes.replace(set);
-          return json(modelRoutesResponse(options.modelRoutes.get(), options));
+          const effective = resolveEffectiveModelRouteSet(options.modelRoutes.get(), snapshots);
+          return json(modelRoutesResponse(effective, options));
         }
         if (url.pathname === `${API_PREFIX}/model-routes/env-status` && request.method === "GET") {
-          const names = [
-            ...new Set(options.modelRoutes.get().routes.map((route) => route.authorization_env)),
-          ];
+          const effective = resolveEffectiveModelRouteSet(
+            options.modelRoutes.get(),
+            options.routeSources?.snapshots() ?? [],
+          );
+          const names = [...new Set(effective.routes.map((route) => route.authorization_env))];
           return json({
             env: Object.fromEntries(
               names.map((name) => [name, (process.env[name]?.length ?? 0) > 0]),
@@ -279,7 +329,7 @@ export function createLocalApi(options: {
 }
 
 function modelRoutesResponse(
-  set: ModelRouteSetData,
+  set: EffectiveModelRouteSetData,
   options: { upstreamCache: UpstreamCacheStore; proxyConfig?: ProxyConfigStore },
 ): Record<string, unknown> {
   const routes = set.routes.map(modelRouteFromConfig);

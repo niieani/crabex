@@ -18,6 +18,9 @@ vi.mock("../lib/api.ts", () => ({
   getUpstreamCache: async () => ({}),
   getModelsFixture: async () => ({ models: [] }),
   putModelRoutes: vi.fn(async (set) => set),
+  getRouteSources: async () => [],
+  refreshRouteSources: vi.fn(async () => []),
+  refreshRouteSource: vi.fn(),
   resetStats: vi.fn(),
 }));
 afterEach(() => {

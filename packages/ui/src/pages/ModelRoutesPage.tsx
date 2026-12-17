@@ -10,9 +10,12 @@ import {
   getModelRoutes,
   getModelsFixture,
   getProxyConfig,
+  getRouteSources,
   getRoutingTelemetry,
   getUpstreamCache,
   putModelRoutes,
+  refreshRouteSource,
+  refreshRouteSources,
   resetStats,
 } from "../lib/api.ts";
 import type {
@@ -20,6 +23,7 @@ import type {
   ModelDefinition,
   ModelRouteConfig,
   ModelRouteSet,
+  RouteSourceStatus,
   RoutingTelemetry,
 } from "../lib/types.ts";
 
@@ -28,6 +32,12 @@ export function ModelRoutesPage() {
   const query = useQuery({ queryKey: ["model-routes"], queryFn: getModelRoutes });
   const envQuery = useQuery({ queryKey: ["model-route-env"], queryFn: getModelRouteEnvStatus });
   const proxyQuery = useQuery({ queryKey: ["proxy-config"], queryFn: getProxyConfig });
+  const routeSourcesQuery = useQuery({
+    queryKey: ["route-sources"],
+    queryFn: getRouteSources,
+    refetchInterval: 10000,
+  });
+  const routeSources = routeSourcesQuery.data ?? [];
   const telemetryQuery = useQuery({
     queryKey: ["routing-telemetry"],
     queryFn: getRoutingTelemetry,
@@ -60,6 +70,22 @@ export function ModelRoutesPage() {
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ["routing-telemetry"] });
       void queryClient.invalidateQueries({ queryKey: ["transformation-telemetry"] });
+    },
+  });
+  const refreshAllSourcesMutation = useMutation({
+    mutationFn: refreshRouteSources,
+    onSuccess: (sources) => {
+      queryClient.setQueryData(["route-sources"], sources);
+      void queryClient.invalidateQueries({ queryKey: ["model-routes"] });
+      void queryClient.invalidateQueries({ queryKey: ["model-route-env"] });
+    },
+  });
+  const refreshSingleSourceMutation = useMutation({
+    mutationFn: refreshRouteSource,
+    onSuccess: (result) => {
+      queryClient.setQueryData(["route-sources"], result.sources);
+      void queryClient.invalidateQueries({ queryKey: ["model-routes"] });
+      void queryClient.invalidateQueries({ queryKey: ["model-route-env"] });
     },
   });
   const set = query.data;
@@ -138,6 +164,26 @@ export function ModelRoutesPage() {
           </p>
         ) : null}
         <RouteProxySettings routes={set.routes} />
+        {routeSources.length > 0 ? (
+          <RouteSourcesPanel
+            sources={routeSources}
+            refreshingAll={refreshAllSourcesMutation.isPending}
+            refreshingId={
+              refreshSingleSourceMutation.isPending
+                ? refreshSingleSourceMutation.variables
+                : undefined
+            }
+            error={
+              refreshAllSourcesMutation.isError
+                ? refreshAllSourcesMutation.error.message
+                : refreshSingleSourceMutation.isError
+                  ? refreshSingleSourceMutation.error.message
+                  : undefined
+            }
+            onRefreshAll={() => refreshAllSourcesMutation.mutate()}
+            onRefreshOne={(id) => refreshSingleSourceMutation.mutate(id)}
+          />
+        ) : null}
         {set.native_spawn_slots?.slugs === null ? (
           <p className="mb-4 text-xs text-muted">
             Native spawn slots unavailable: {set.native_spawn_slots.unavailable_reason}
@@ -279,6 +325,104 @@ export function ModelRoutesPage() {
   );
 }
 
+function RouteSourcesPanel({
+  sources,
+  refreshingAll,
+  refreshingId,
+  error,
+  onRefreshAll,
+  onRefreshOne,
+}: {
+  sources: RouteSourceStatus[];
+  refreshingAll: boolean;
+  refreshingId?: string;
+  error?: string;
+  onRefreshAll: () => void;
+  onRefreshOne: (id: string) => void;
+}) {
+  const anyEnabled = sources.some((source) => source.enabled);
+  const busy = refreshingAll || refreshingId !== undefined;
+  return (
+    <section className="mb-5 rounded-xl border border-line bg-panel p-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <p className="section-label">External catalog</p>
+          <h2 className="mt-1 text-sm font-semibold">Route sources</h2>
+        </div>
+        <button
+          type="button"
+          disabled={busy || !anyEnabled}
+          onClick={onRefreshAll}
+          className="rounded-full border border-line px-3 py-1 text-xs font-medium text-content hover:bg-canvas disabled:opacity-50"
+        >
+          {refreshingAll ? "Refreshing…" : "Refresh sources"}
+        </button>
+      </div>
+      {error === undefined ? null : (
+        <p role="alert" className="mt-3 rounded-lg bg-danger-dim px-3 py-2 text-xs text-danger">
+          {error}
+        </p>
+      )}
+      <div className="mt-3 space-y-2">
+        {sources.map((source) => {
+          const isRefreshing = source.refreshing || refreshingAll || refreshingId === source.id;
+          return (
+            <div
+              key={source.id}
+              className="rounded-lg border border-line/60 bg-canvas/50 px-3 py-2.5 text-xs"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-mono font-semibold text-content">{source.id}</span>
+                  <span
+                    className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                      source.enabled ? "bg-accent-dim text-accent" : "bg-canvas text-muted"
+                    }`}
+                  >
+                    {source.enabled ? "Enabled" : "Disabled"}
+                  </span>
+                  <span className="text-[11px] text-muted">
+                    {source.route_count} {source.route_count === 1 ? "route" : "routes"}
+                  </span>
+                  <span className="text-[11px] text-muted">
+                    {source.refresh_interval_sec > 0
+                      ? `every ${source.refresh_interval_sec}s`
+                      : "manual only"}
+                  </span>
+                  {source.last_success_at === null ? (
+                    <span className="text-[11px] text-muted">never synced</span>
+                  ) : (
+                    <span className="text-[11px] text-muted">
+                      synced {new Date(source.last_success_at).toLocaleString()}
+                    </span>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  disabled={!source.enabled || busy}
+                  onClick={() => onRefreshOne(source.id)}
+                  aria-label={`Refresh ${source.id}`}
+                  className="rounded-full border border-line px-2.5 py-0.5 text-[10px] font-medium text-muted hover:bg-panel hover:text-content disabled:opacity-50"
+                >
+                  {isRefreshing ? "Refreshing…" : "Refresh"}
+                </button>
+              </div>
+              {source.last_error === null ? null : (
+                <p
+                  role="alert"
+                  className="mt-2 rounded bg-danger-dim px-2.5 py-1.5 text-[11px] text-danger"
+                >
+                  {source.last_error}
+                </p>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    </section>
+  );
+}
+
 function breakerUntilFor(
   route: ModelRouteConfig,
   openBreakers: Record<string, string>,
@@ -364,18 +508,25 @@ function RouteCard({
               >
                 {enabled ? "Enabled" : "Disabled"}
               </button>
-              <button
-                type="button"
-                disabled={pending}
-                onClick={onDelete}
-                className="rounded px-2 py-1 text-[10px] text-muted hover:bg-danger-dim hover:text-danger"
-              >
-                Delete
-              </button>
+              {route.source === undefined ? (
+                <button
+                  type="button"
+                  disabled={pending}
+                  onClick={onDelete}
+                  className="rounded px-2 py-1 text-[10px] text-muted hover:bg-danger-dim hover:text-danger"
+                >
+                  Delete
+                </button>
+              ) : null}
             </div>
           </div>
           <div className="mt-3 flex flex-wrap gap-1.5 text-[10px] text-muted">
             <Tag>{route.model.slug}</Tag>
+            {route.source === undefined ? null : (
+              <span className="rounded-full border border-accent/40 bg-accent-dim/40 px-2.5 py-1 text-accent">
+                source:{route.source}
+              </span>
+            )}
             {nativeSpawnSlot < 0 ? null : (
               <span className="rounded-full border border-accent/40 px-2.5 py-1 text-accent">
                 Native spawn slot {nativeSpawnSlot + 1}/{nativeSpawnLimit}
@@ -425,11 +576,17 @@ function RouteCard({
               {JSON.stringify(route.model.overrides, null, 2)}
             </pre>
           )}
+          {route.source === undefined ? null : (
+            <p className="mt-2 text-[11px] text-muted">
+              Synced from route source <span className="font-mono">{route.source}</span>. Enable,
+              disable, or reorder here; add a local route with the same slug to override all fields.
+            </p>
+          )}
           <RouteCapabilities
             route={route}
             routes={routes}
             defaultBroker={defaultBroker}
-            pending={pending}
+            pending={pending || route.source !== undefined}
             onUpdate={onUpdate}
           />
         </div>

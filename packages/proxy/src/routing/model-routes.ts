@@ -109,11 +109,18 @@ export interface ModelAdjustment {
   overrides: Record<string, unknown>;
 }
 
+export interface SourceRouteOverride {
+  enabled?: boolean;
+  priority?: number;
+}
+
 export interface ModelRouteSetData {
   routes: ModelRouteConfig[];
   adjustments: ModelAdjustment[];
   /** Slugs served from the baked-in fixture instead of the fetched upstream list. */
   fixture_pins: string[];
+  /** Per-slug local overrides applied to routes supplied by external route_sources. */
+  source_overrides?: Record<string, SourceRouteOverride>;
 }
 
 export interface AdvertisedModel {
@@ -166,6 +173,7 @@ export class RouteUnavailable extends Error {}
 
 export function parseModelRouteSet(value: unknown): ModelRouteSetData {
   const set = routeSetValue(value);
+  const sourceOverrides = sourceOverridesConfig(set.sourceOverrides);
   return {
     routes: set.routes.map((route, index) => routeConfig(route, `route[${index}]`)),
     adjustments: set.adjustments.map((adjustment, index) =>
@@ -174,6 +182,7 @@ export function parseModelRouteSet(value: unknown): ModelRouteSetData {
     fixture_pins: set.fixturePins.map((pin, index) =>
       nonEmptyString(pin, `fixture_pins[${index}]`),
     ),
+    ...(sourceOverrides === undefined ? {} : { source_overrides: sourceOverrides }),
   };
 }
 
@@ -321,8 +330,10 @@ function routeSetValue(value: unknown): {
   routes: unknown[];
   adjustments: unknown[];
   fixturePins: unknown[];
+  sourceOverrides: unknown;
 } {
-  if (Array.isArray(value)) return { routes: value, adjustments: [], fixturePins: [] };
+  if (Array.isArray(value))
+    return { routes: value, adjustments: [], fixturePins: [], sourceOverrides: undefined };
   const set = objectValue(value);
   if (set?.version === 1 && Array.isArray(set.routes)) {
     if (set.adjustments !== undefined && !Array.isArray(set.adjustments)) {
@@ -335,9 +346,47 @@ function routeSetValue(value: unknown): {
       routes: set.routes,
       adjustments: set.adjustments ?? [],
       fixturePins: set.fixture_pins ?? [],
+      sourceOverrides: set.source_overrides,
     };
   }
   throw new Error("unsupported model route set");
+}
+
+function sourceOverridesConfig(value: unknown): Record<string, SourceRouteOverride> | undefined {
+  if (value === undefined) return undefined;
+  if (!isRecord(value)) {
+    throw new Error("model route set source_overrides must be an object");
+  }
+  const result: Record<string, SourceRouteOverride> = {};
+  for (const [slug, entry] of Object.entries(value)) {
+    if (slug.trim().length === 0) {
+      throw new Error("source_overrides keys must be non-empty strings");
+    }
+    if (!isRecord(entry)) {
+      throw new Error(`source_overrides["${slug}"] must be an object`);
+    }
+    for (const key of Object.keys(entry)) {
+      if (key !== "enabled" && key !== "priority") {
+        throw new Error(`source_overrides["${slug}"].${key} is unknown`);
+      }
+    }
+    if (entry.enabled !== undefined && typeof entry.enabled !== "boolean") {
+      throw new Error(`source_overrides["${slug}"].enabled must be a boolean`);
+    }
+    if (
+      entry.priority !== undefined &&
+      (typeof entry.priority !== "number" || !Number.isFinite(entry.priority))
+    ) {
+      throw new Error(`source_overrides["${slug}"].priority must be a finite number`);
+    }
+    if (entry.enabled !== undefined || entry.priority !== undefined) {
+      result[slug] = {
+        ...(entry.enabled === undefined ? {} : { enabled: entry.enabled }),
+        ...(entry.priority === undefined ? {} : { priority: entry.priority }),
+      };
+    }
+  }
+  return Object.keys(result).length === 0 ? undefined : result;
 }
 
 function adjustmentConfig(value: unknown, source: string): ModelAdjustment {
