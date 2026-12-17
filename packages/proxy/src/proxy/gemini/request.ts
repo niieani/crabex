@@ -112,6 +112,30 @@ function parseImagePart(part: Json): Json {
   return fail("Unsupported image URL; use a base64 PNG, JPEG, GIF or WebP");
 }
 
+function parseAudioPart(part: Json): Json {
+  const url =
+    typeof part.audio_url === "string"
+      ? part.audio_url
+      : record(part.audio_url)
+        ? part.audio_url.url
+        : undefined;
+  if (typeof url !== "string")
+    return fail("Audio inputs must have an audio_url (file IDs are not portable)");
+  const match =
+    /^data:(audio\/(?:wav|x-wav|mp3|mpeg|aiff|aac|ogg|flac|mp4|m4a|webm));base64,([A-Za-z0-9+/=\s]+)$/i.exec(
+      url,
+    );
+  if (match) {
+    return {
+      inlineData: {
+        mimeType: match[1]!.toLowerCase(),
+        data: match[2]!.replace(/\s/g, ""),
+      },
+    };
+  }
+  return fail("Unsupported audio URL; use a base64 data:audio/... URL");
+}
+
 function messageParts(value: unknown): Json[] {
   if (typeof value === "string") return value ? [{ text: value }] : [];
   if (!Array.isArray(value)) return fail("Message content must be text or an array");
@@ -121,6 +145,7 @@ function messageParts(value: unknown): Json[] {
       return typeof part.text === "string" && part.text ? [{ text: part.text }] : [];
     if (part.type === "refusal") return [{ text: text(part.refusal, "Request refused.") }];
     if (part.type === "input_image") return [parseImagePart(part)];
+    if (part.type === "input_audio") return [parseAudioPart(part)];
     return fail(`Unsupported Gemini content type: ${String(part.type)}`);
   });
 }
@@ -138,6 +163,8 @@ function toolOutputParts(value: unknown): { outputText: string; images: Json[] }
       texts.push(text(part.refusal, "Request refused."));
     } else if (part.type === "input_image") {
       images.push(parseImagePart(part));
+    } else if (part.type === "input_audio") {
+      images.push(parseAudioPart(part));
     } else {
       fail(`Unsupported Gemini tool output content type: ${String(part.type)}`);
     }
@@ -400,6 +427,9 @@ export function prepareGemini(
         }
         break;
       }
+      case "configuration_update":
+        // Metadata item emitted by Codex v0.178+ for backend config switches; no conversation content.
+        break;
       default:
         fail(`Unsupported Responses input item: ${String(item.type)}`);
     }

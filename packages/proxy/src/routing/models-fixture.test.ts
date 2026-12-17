@@ -8,12 +8,18 @@ describe("modelsFixture", () => {
   it("loads the baked-in model catalog", () => {
     const slugs = modelsFixture().map((model) => model.slug);
 
+    expect(slugs).toContain("gpt-6.3-astra");
     expect(slugs).toContain("gpt-6-astra");
     expect(slugs).toContain("gpt-6.1-sol");
     expect(slugs).toContain("gpt-6-sol");
     expect(slugs).toContain("gpt-6-luna");
     expect(slugs).toContain("gpt-5.6-terra");
-    expect(slugs).toHaveLength(11);
+    expect(slugs).toHaveLength(15);
+  });
+
+  it("includes audio input modality for gpt-6.3-astra", () => {
+    const astra63 = modelsFixture().find((model) => model.slug === "gpt-6.3-astra");
+    expect(astra63?.input_modalities).toEqual(["text", "image", "audio"]);
   });
 
   it("bundles the official catalog without local cache metadata", () => {

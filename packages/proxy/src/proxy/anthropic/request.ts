@@ -249,6 +249,9 @@ export function prepareAnthropic(
         else fail(`Unsupported message role: ${String(role)}`);
         break;
       }
+      case "configuration_update":
+        // Metadata item emitted by Codex v0.178+ for backend config switches; no conversation content.
+        break;
       default:
         fail(`Unsupported Responses input item: ${String(item.type)}`);
     }

@@ -1004,4 +1004,62 @@ describe("Gemini brokered web search, auth headers, compaction, and proxy integr
     expect(resumeRes.ok).toBe(true);
     expect(upstreamHits).toBe(2);
   });
+
+  it("translates base64 input_audio in user messages and tool outputs, and rejects file_id audio", () => {
+    const route = makeRoute();
+    const wav = "data:audio/wav;base64,UklGRg==";
+    const prepared = prepareGemini(
+      {
+        input: [
+          {
+            role: "user",
+            content: [
+              { type: "input_text", text: "Transcribe this clip" },
+              { type: "input_audio", audio_url: wav },
+            ],
+          },
+          {
+            type: "function_call",
+            call_id: "call_audio_1",
+            name: "fetch_clip",
+            arguments: "{}",
+          },
+          {
+            type: "function_call_output",
+            call_id: "call_audio_1",
+            output: [
+              { type: "input_text", text: "Loaded audio" },
+              { type: "input_audio", audio_url: "data:audio/mp3;base64,SUQz" },
+            ],
+          },
+        ],
+      },
+      route,
+      key,
+    );
+    const contents = prepared.body.contents as Json[];
+    expect(contents[0]!.parts).toEqual([
+      { text: "Transcribe this clip" },
+      { inlineData: { mimeType: "audio/wav", data: "UklGRg==" } },
+    ]);
+    const toolTurnParts = contents[2]!.parts as Json[];
+    expect(toolTurnParts).toContainEqual({
+      inlineData: { mimeType: "audio/mp3", data: "SUQz" },
+    });
+
+    expect(() =>
+      prepareGemini(
+        {
+          input: [
+            {
+              role: "user",
+              content: [{ type: "input_audio", file_id: "file-clip" }],
+            },
+          ],
+        },
+        route,
+        key,
+      ),
+    ).toThrow(/file IDs are not portable/i);
+  });
 });
