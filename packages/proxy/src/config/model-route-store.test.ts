@@ -186,4 +186,50 @@ describe("model route store", () => {
       warning.mockRestore();
     }
   });
+
+  it("round-trips source_overrides and validates their fields", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "act-routes-"));
+    const path = join(directory, "routes.json");
+    const store = await openModelRouteStore(path);
+
+    await store.replace({
+      routes: [],
+      adjustments: [],
+      fixture_pins: [],
+      source_overrides: {
+        "synced-model": { enabled: false, priority: 4 },
+      },
+    });
+
+    expect((await openModelRouteStore(path)).get()).toEqual({
+      routes: [],
+      adjustments: [],
+      fixture_pins: [],
+      source_overrides: {
+        "synced-model": { enabled: false, priority: 4 },
+      },
+    });
+
+    await expect(
+      store.replace({
+        routes: [],
+        adjustments: [],
+        fixture_pins: [],
+        source_overrides: {
+          "synced-model": { enabled: "no" as unknown as boolean },
+        },
+      }),
+    ).rejects.toThrow(/source_overrides\["synced-model"\]\.enabled must be a boolean/);
+
+    await expect(
+      store.replace({
+        routes: [],
+        adjustments: [],
+        fixture_pins: [],
+        source_overrides: {
+          "synced-model": { priority: Number.NaN },
+        },
+      }),
+    ).rejects.toThrow(/source_overrides\["synced-model"\]\.priority must be a finite number/);
+  });
 });

@@ -292,6 +292,24 @@ export interface ModelRouteConfig {
         reason: string;
       };
   forward_access_programs?: boolean;
+  /** External route_sources id when this route is supplied by a configured route source. */
+  source?: string;
+}
+
+export interface SourceRouteOverride {
+  enabled?: boolean;
+  priority?: number;
+}
+
+export interface RouteSourceStatus {
+  id: string;
+  enabled: boolean;
+  refresh_interval_sec: number;
+  route_count: number;
+  last_success_at: string | null;
+  last_attempt_at: string | null;
+  last_error: string | null;
+  refreshing: boolean;
 }
 
 export interface ModelAdjustment {
@@ -304,6 +322,7 @@ export interface ModelRouteSet {
   routes: ModelRouteConfig[];
   adjustments?: ModelAdjustment[];
   fixture_pins?: string[];
+  source_overrides?: Record<string, SourceRouteOverride>;
   native_spawn_slots?: {
     limit: number;
     slugs: string[] | null;

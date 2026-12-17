@@ -4,30 +4,37 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
-import { putModelRoutes } from "../lib/api.ts";
+import {
+  getModelRoutes,
+  getRouteSources,
+  putModelRoutes,
+  refreshRouteSources,
+} from "../lib/api.ts";
 import type { ModelRouteSet } from "../lib/types.ts";
 import { ModelRoutesPage } from "./ModelRoutesPage.tsx";
 
+const defaultRoutes = (): ModelRouteSet => ({
+  version: 1,
+  routes: ["Astra", "Sol", "Luna"].map((name, index) => ({
+    authorization_env: "GATEWAY_KEY",
+    upstream: "https://gateway.example/v1",
+    effective_handoff_class: name === "Luna" ? "plaintext" : "native-encrypted",
+    model: {
+      slug: name,
+      template_slug: name,
+      display_name: name,
+      description: name,
+      priority: index + 10,
+    },
+    targets: [{ upstream_model: name + "-flex", attempts: 3 }, { upstream_model: name }],
+  })),
+  adjustments: [{ slug: "other", overrides: { context_window: 123 } }],
+  fixture_pins: ["other"],
+  native_spawn_slots: { limit: 5, slugs: ["Astra", "Luna"] },
+});
+
 vi.mock("../lib/api.ts", () => ({
-  getModelRoutes: async () => ({
-    version: 1,
-    routes: ["Astra", "Sol", "Luna"].map((name, index) => ({
-      authorization_env: "GATEWAY_KEY",
-      upstream: "https://gateway.example/v1",
-      effective_handoff_class: name === "Luna" ? "plaintext" : "native-encrypted",
-      model: {
-        slug: name,
-        template_slug: name,
-        display_name: name,
-        description: name,
-        priority: index + 10,
-      },
-      targets: [{ upstream_model: name + "-flex", attempts: 3 }, { upstream_model: name }],
-    })),
-    adjustments: [{ slug: "other", overrides: { context_window: 123 } }],
-    fixture_pins: ["other"],
-    native_spawn_slots: { limit: 5, slugs: ["Astra", "Luna"] },
-  }),
+  getModelRoutes: vi.fn(),
   getModelRouteEnvStatus: async () => ({ GATEWAY_KEY: true }),
   getProxyConfig: async () => ({
     version: 1,
@@ -40,6 +47,9 @@ vi.mock("../lib/api.ts", () => ({
   getUpstreamCache: async () => ({}),
   getModelsFixture: async () => ({ models: [] }),
   putModelRoutes: vi.fn(),
+  getRouteSources: vi.fn(),
+  refreshRouteSources: vi.fn(),
+  refreshRouteSource: vi.fn(),
   resetStats: vi.fn(),
 }));
 
@@ -48,7 +58,12 @@ afterEach(() => {
   vi.resetAllMocks();
 });
 
-function setup() {
+function setup(options?: {
+  routes?: ModelRouteSet;
+  sources?: Awaited<ReturnType<typeof getRouteSources>>;
+}) {
+  vi.mocked(getModelRoutes).mockResolvedValue(options?.routes ?? defaultRoutes());
+  vi.mocked(getRouteSources).mockResolvedValue(options?.sources ?? []);
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
@@ -150,5 +165,74 @@ describe("ModelRoutesPage ordering", () => {
     expect((await screen.findByText("Template replacement warning:")).textContent).toContain(
       "Template replacement warning",
     );
+  });
+
+  it("displays route sources status, source badges, refresh button, and persists synced route toggles", async () => {
+    vi.mocked(putModelRoutes).mockImplementation(async (set) => set);
+    const updatedSources = [
+      {
+        id: "catalog-gateway",
+        enabled: true,
+        refresh_interval_sec: 3600,
+        route_count: 1,
+        last_success_at: "2026-12-17T12:00:00.000Z",
+        last_attempt_at: "2026-12-17T12:00:00.000Z",
+        last_error: null,
+        refreshing: false,
+      },
+    ];
+    vi.mocked(refreshRouteSources).mockResolvedValue(updatedSources);
+
+    setup({
+      sources: [
+        {
+          id: "catalog-gateway",
+          enabled: true,
+          refresh_interval_sec: 3600,
+          route_count: 1,
+          last_success_at: "2026-12-17T11:00:00.000Z",
+          last_attempt_at: "2026-12-17T11:30:00.000Z",
+          last_error: "network timeout",
+          refreshing: false,
+        },
+      ],
+      routes: {
+        version: 1,
+        routes: [
+          {
+            source: "catalog-gateway",
+            authorization_env: "GATEWAY_KEY",
+            upstream: "https://gateway.example/v1",
+            enabled: true,
+            model: {
+              slug: "synced-model",
+              template_slug: "gpt-6-astra",
+              display_name: "Synced Model",
+              description: "From catalog",
+              priority: 1,
+            },
+          },
+        ],
+        adjustments: [],
+        fixture_pins: [],
+      },
+    });
+
+    expect(await screen.findByText("source:catalog-gateway")).toBeTruthy();
+    expect(screen.getByText("network timeout")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Delete" })).toBeNull();
+
+    // Toggle synced route disabled
+    fireEvent.click(screen.getByRole("button", { name: "Enabled" }));
+    await waitFor(() => expect(putModelRoutes).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(putModelRoutes).mock.calls[0]![0].routes[0]).toMatchObject({
+      source: "catalog-gateway",
+      enabled: false,
+      model: { slug: "synced-model" },
+    });
+
+    // Click Refresh sources button
+    fireEvent.click(screen.getByRole("button", { name: "Refresh sources" }));
+    await waitFor(() => expect(refreshRouteSources).toHaveBeenCalledTimes(1));
   });
 });

@@ -98,4 +98,99 @@ describe("proxy config", () => {
       /listen/,
     );
   });
+
+  it("validates route_sources and preserves them across store updates", async () => {
+    const parsed = parseProxyConfig({
+      version: 1,
+      route_sources: [
+        {
+          id: "catalog.primary-1",
+          command: ["my-sync", "--format", "crabex"],
+          enabled: true,
+          refresh_interval_sec: 1800,
+          timeout_ms: 15000,
+        },
+        {
+          id: "manual_only",
+          command: ["/usr/local/bin/sync-routes"],
+          enabled: false,
+          refresh_interval_sec: 0,
+        },
+      ],
+    });
+    expect(parsed.route_sources).toEqual([
+      {
+        id: "catalog.primary-1",
+        command: ["my-sync", "--format", "crabex"],
+        enabled: true,
+        refresh_interval_sec: 1800,
+        timeout_ms: 15000,
+      },
+      {
+        id: "manual_only",
+        command: ["/usr/local/bin/sync-routes"],
+        enabled: false,
+        refresh_interval_sec: 0,
+      },
+    ]);
+
+    expect(() => parseProxyConfig({ version: 1, route_sources: "bad" })).toThrow(
+      /route_sources must be an array/,
+    );
+    expect(() =>
+      parseProxyConfig({ version: 1, route_sources: [{ id: "bad id!", command: ["cmd"] }] }),
+    ).toThrow(/route_sources\[0\]\.id/);
+    expect(() =>
+      parseProxyConfig({
+        version: 1,
+        route_sources: [
+          { id: "dup", command: ["cmd"] },
+          { id: "dup", command: ["cmd2"] },
+        ],
+      }),
+    ).toThrow(/duplicate route_sources id "dup"/);
+    expect(() =>
+      parseProxyConfig({ version: 1, route_sources: [{ id: "a", command: [] }] }),
+    ).toThrow(/route_sources\[0\]\.command/);
+    expect(() =>
+      parseProxyConfig({ version: 1, route_sources: [{ id: "a", command: ["  "] }] }),
+    ).toThrow(/route_sources\[0\]\.command/);
+    expect(() =>
+      parseProxyConfig({
+        version: 1,
+        route_sources: [{ id: "a", command: ["cmd"], enabled: "yes" }],
+      }),
+    ).toThrow(/route_sources\[0\]\.enabled/);
+    expect(() =>
+      parseProxyConfig({
+        version: 1,
+        route_sources: [{ id: "a", command: ["cmd"], refresh_interval_sec: -1 }],
+      }),
+    ).toThrow(/route_sources\[0\]\.refresh_interval_sec/);
+    expect(() =>
+      parseProxyConfig({
+        version: 1,
+        route_sources: [{ id: "a", command: ["cmd"], timeout_ms: 0 }],
+      }),
+    ).toThrow(/route_sources\[0\]\.timeout_ms/);
+
+    const path = join(await mkdtemp(join(tmpdir(), "act-proxy-config-sources-")), "config.json");
+    await Bun.write(
+      path,
+      JSON.stringify({
+        version: 1,
+        route_sources: [{ id: "gateway", command: ["sync-cli"] }],
+      }),
+    );
+    const store = await openProxyConfigStore(path);
+    const snapshot = store.get();
+    snapshot.route_sources![0]!.command.push("--mutated");
+    expect(store.get().route_sources![0]!.command).toEqual(["sync-cli"]);
+
+    await store.replace({ version: 1, appsAuthRelay: false });
+    expect(store.get().route_sources).toEqual([{ id: "gateway", command: ["sync-cli"] }]);
+    expect(JSON.parse(await readFile(path, "utf8")).route_sources).toEqual([
+      { id: "gateway", command: ["sync-cli"] },
+    ]);
+  });
 });
