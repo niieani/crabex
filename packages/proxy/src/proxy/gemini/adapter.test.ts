@@ -1062,4 +1062,422 @@ describe("Gemini brokered web search, auth headers, compaction, and proxy integr
       ),
     ).toThrow(/file IDs are not portable/i);
   });
+
+  it("translates web_search to native googleSearch grounding alongside functionDeclarations", () => {
+    const searchRoute = makeRoute({ tool_policy: { web_search: "translate" } });
+    const echoTool = {
+      type: "function",
+      name: "echo",
+      description: "Echo text",
+      parameters: {
+        type: "object",
+        properties: { text: { type: "string" } },
+        required: ["text"],
+      },
+    };
+
+    const combined = prepareGemini(
+      {
+        model: "gemini-4-neon",
+        input: "Latest release?",
+        tools: [echoTool, { type: "web_search" }],
+      },
+      searchRoute,
+      key,
+    );
+    expect(combined.codec.tools.some((t) => t.broker)).toBe(false);
+    expect(combined.body.tools).toEqual([
+      {
+        functionDeclarations: [
+          {
+            name: "echo",
+            description: "Echo text",
+            parametersJsonSchema: echoTool.parameters,
+          },
+        ],
+      },
+      { googleSearch: {} },
+    ]);
+    expect(combined.body.toolConfig).toEqual({
+      includeServerSideToolInvocations: true,
+    });
+
+    // Only web_search declared (no functionDeclarations)
+    const searchOnly = prepareGemini(
+      {
+        model: "gemini-4-neon",
+        input: "Latest release?",
+        tools: [{ type: "web_search" }],
+      },
+      searchRoute,
+      key,
+    );
+    expect(searchOnly.body.tools).toEqual([{ googleSearch: {} }]);
+    expect(searchOnly.body.toolConfig).toBeUndefined();
+
+    // external_web_access: false omits googleSearch without failing
+    const cachedOnly = prepareGemini(
+      {
+        model: "gemini-4-neon",
+        input: "Cached lookup",
+        tools: [echoTool, { type: "web_search", external_web_access: false }],
+      },
+      searchRoute,
+      key,
+    );
+    expect(cachedOnly.body.tools).toEqual([
+      {
+        functionDeclarations: [
+          {
+            name: "echo",
+            description: "Echo text",
+            parametersJsonSchema: echoTool.parameters,
+          },
+        ],
+      },
+    ]);
+    expect(cachedOnly.body.toolConfig).toBeUndefined();
+
+    // tool_choice: "none" omits googleSearch and sets functionCallingConfig mode NONE
+    const disabledChoice = prepareGemini(
+      {
+        model: "gemini-4-neon",
+        input: "No tools",
+        tools: [echoTool, { type: "web_search" }],
+        tool_choice: "none",
+      },
+      searchRoute,
+      key,
+    );
+    expect(disabledChoice.body.tools).toHaveLength(1);
+    expect(disabledChoice.body.toolConfig).toEqual({
+      functionCallingConfig: { mode: "NONE" },
+    });
+
+    // Specific function tool_choice preserves includeServerSideToolInvocations alongside functionCallingConfig
+    const forcedFn = prepareGemini(
+      {
+        model: "gemini-4-neon",
+        input: "Call echo",
+        tools: [echoTool, { type: "web_search" }],
+        tool_choice: { type: "function", name: "echo" },
+      },
+      searchRoute,
+      key,
+    );
+    expect(forcedFn.body.toolConfig).toEqual({
+      includeServerSideToolInvocations: true,
+      functionCallingConfig: { mode: "ANY", allowedFunctionNames: ["echo"] },
+    });
+
+    // Typed web_search tool_choice succeeds without requiring a broker function
+    const forcedSearch = prepareGemini(
+      {
+        model: "gemini-4-neon",
+        input: "Search now",
+        tools: [echoTool, { type: "web_search" }],
+        tool_choice: { type: "web_search" },
+      },
+      searchRoute,
+      key,
+    );
+    expect(forcedSearch.body.tools).toHaveLength(2);
+    expect(forcedSearch.body.toolConfig).toEqual({
+      includeServerSideToolInvocations: true,
+    });
+  });
+
+  it("emits a deduplicated web_search_call from groundingMetadata without fabricating citations", async () => {
+    const searchRoute = makeRoute({ tool_policy: { web_search: "translate" } });
+    const prepared = prepareGemini(
+      {
+        model: "gemini-4-neon",
+        input: "What is the latest release of ExampleTool?",
+        tools: [{ type: "web_search" }],
+      },
+      searchRoute,
+      key,
+    );
+
+    const stream = sseResponse([
+      {
+        candidates: [
+          {
+            content: {
+              role: "model",
+              parts: [
+                {
+                  thoughtSignature: "SIG_TOOL_CALL",
+                  toolCall: {
+                    toolType: "GOOGLE_SEARCH_WEB",
+                    args: { queries: ["ExampleTool latest release", "ExampleTool changelog"] },
+                    id: "call_ground_1",
+                  },
+                },
+              ],
+            },
+            index: 0,
+          },
+        ],
+      },
+      {
+        candidates: [
+          {
+            content: {
+              role: "model",
+              parts: [
+                {
+                  thoughtSignature: "SIG_TOOL_RESP",
+                  toolResponse: {
+                    toolType: "GOOGLE_SEARCH_WEB",
+                    response: { search_suggestions: "<div>chips</div>" },
+                    id: "call_ground_1",
+                  },
+                },
+              ],
+            },
+            index: 0,
+          },
+        ],
+      },
+      {
+        candidates: [
+          {
+            content: {
+              role: "model",
+              parts: [{ text: "ExampleTool 2.4.0 is the latest stable release." }],
+            },
+            groundingMetadata: {
+              webSearchQueries: ["ExampleTool latest release"],
+              groundingChunks: [
+                { web: { uri: "https://docs.example/releases", title: "docs.example" } },
+              ],
+            },
+            index: 0,
+          },
+        ],
+      },
+      {
+        candidates: [
+          {
+            content: {
+              role: "model",
+              parts: [{ text: "", thoughtSignature: "SIG_TEXT_FINAL" }],
+            },
+            finishReason: "STOP",
+            groundingMetadata: {
+              webSearchQueries: ["ExampleTool latest release", "ExampleTool changelog"],
+              groundingChunks: [
+                { web: { uri: "https://docs.example/releases", title: "docs.example" } },
+                { web: { uri: "https://example.com/blog/2-4-0", title: "example.com" } },
+                { web: { uri: "not-a-url", title: "ignored" } },
+              ],
+              groundingSupports: [
+                {
+                  segment: {
+                    endIndex: 47,
+                    text: "ExampleTool 2.4.0 is the latest stable release.",
+                  },
+                  groundingChunkIndices: [0, 1],
+                },
+              ],
+            },
+            index: 0,
+          },
+        ],
+        usageMetadata: { promptTokenCount: 100, candidatesTokenCount: 25, totalTokenCount: 125 },
+      },
+    ]);
+
+    const events = await collectEvents(geminiEvents(stream, prepared, searchRoute.model.slug));
+    const addedWebSearches = events.filter(
+      (e) =>
+        e.type === "response.output_item.added" &&
+        (e.item as Json | undefined)?.type === "web_search_call",
+    );
+    const doneWebSearches = events.filter(
+      (e) =>
+        e.type === "response.output_item.done" &&
+        (e.item as Json | undefined)?.type === "web_search_call",
+    );
+    expect(addedWebSearches).toHaveLength(1);
+    expect(doneWebSearches).toHaveLength(1);
+
+    const completed = events.find((e) => e.type === "response.completed")!.response as Json;
+    const output = completed.output as Json[];
+    const wsItems = output.filter((item) => item.type === "web_search_call");
+    expect(wsItems).toHaveLength(1);
+    expect(wsItems[0]).toMatchObject({
+      type: "web_search_call",
+      status: "completed",
+      action: {
+        type: "search",
+        query: "ExampleTool latest release",
+        queries: ["ExampleTool latest release", "ExampleTool changelog"],
+        sources: [
+          { type: "url", url: "https://docs.example/releases", title: "docs.example" },
+          { type: "url", url: "https://example.com/blog/2-4-0", title: "example.com" },
+        ],
+      },
+    });
+
+    const msg = output.find((item) => item.type === "message")!;
+    expect(msg.content).toEqual([
+      {
+        type: "output_text",
+        text: "ExampleTool 2.4.0 is the latest stable release.",
+        annotations: [],
+      },
+    ]);
+  });
+
+  it("captures groundingMetadata on content-less final chunks and ignores empty metadata", async () => {
+    const searchRoute = makeRoute({ tool_policy: { web_search: "translate" } });
+    const prepared = prepareGemini(
+      { model: "gemini-4-neon", input: "Check", tools: [{ type: "web_search" }] },
+      searchRoute,
+      key,
+    );
+
+    const contentless = sseResponse([
+      {
+        candidates: [{ content: { role: "model", parts: [{ text: "Done." }] } }],
+      },
+      {
+        candidates: [
+          {
+            finishReason: "STOP",
+            groundingMetadata: {
+              webSearchQueries: ["example query"],
+              groundingChunks: [{ web: { uri: "https://example.com/page" } }],
+            },
+          },
+        ],
+        usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 5, totalTokenCount: 15 },
+      },
+    ]);
+    const events1 = await collectEvents(
+      geminiEvents(contentless, prepared, searchRoute.model.slug),
+    );
+    const out1 = (events1.find((e) => e.type === "response.completed")!.response as Json)
+      .output as Json[];
+    expect(out1.find((item) => item.type === "web_search_call")).toMatchObject({
+      type: "web_search_call",
+      status: "completed",
+      action: {
+        type: "search",
+        query: "example query",
+        queries: ["example query"],
+        sources: [{ type: "url", url: "https://example.com/page" }],
+      },
+    });
+
+    const emptyMeta = sseResponse([
+      {
+        candidates: [
+          {
+            content: { role: "model", parts: [{ text: "No search needed." }] },
+            finishReason: "STOP",
+            groundingMetadata: {},
+          },
+        ],
+        usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 5, totalTokenCount: 15 },
+      },
+    ]);
+    const events2 = await collectEvents(geminiEvents(emptyMeta, prepared, searchRoute.model.slug));
+    const out2 = (events2.find((e) => e.type === "response.completed")!.response as Json)
+      .output as Json[];
+    expect(out2.some((item) => item.type === "web_search_call")).toBe(false);
+  });
+
+  it("skips the search broker loop for web_search: translate and replays native web_search_call cleanly", async () => {
+    let brokerHits = 0;
+    const brokerServer = startMockServer(() => {
+      brokerHits++;
+      return new Response("broker should not be called", { status: 500 });
+    });
+
+    const geminiBodies: Json[] = [];
+    const geminiServer = startMockServer(async (req) => {
+      geminiBodies.push((await req.json()) as Json);
+      return sseResponse([
+        {
+          candidates: [
+            {
+              content: { role: "model", parts: [{ text: "Answer grounded from docs.example." }] },
+              finishReason: "STOP",
+              groundingMetadata: {
+                webSearchQueries: ["crabex docs"],
+                groundingChunks: [
+                  { web: { uri: "https://docs.example/crabex", title: "docs.example" } },
+                ],
+              },
+            },
+          ],
+          usageMetadata: { promptTokenCount: 25, candidatesTokenCount: 10, totalTokenCount: 35 },
+        },
+      ]);
+    });
+
+    const brokerRoute = modelRouteFromConfig({
+      api: "responses",
+      transport: "http",
+      authorization_env: "UNUSED_BROKER_TOKEN",
+      upstream: brokerServer.url.origin,
+      model: {
+        slug: "gpt-6-luna",
+        display_name: "Broker",
+        description: "Broker",
+        template_slug: "gpt-6-astra",
+        priority: 2,
+      },
+    });
+    const geminiRoute = makeRoute({
+      upstream: `${geminiServer.url.origin}/gemini`,
+      tool_policy: { web_search: "translate" },
+    });
+
+    const fetchFn = geminiFetch(geminiRoute, key, undefined, false, {
+      route: brokerRoute,
+      breakers: new TargetBreakers(),
+    });
+    const res = await fetchFn(responseTargetUrl(geminiRoute, ""), {
+      method: "POST",
+      headers: { authorization: "Bearer test-token" },
+      body: JSON.stringify({
+        model: "gemini-4-neon",
+        input: "Search for crabex docs",
+        tools: [{ type: "web_search" }],
+        stream: true,
+      }),
+    });
+    expect(res.ok).toBe(true);
+    expect(brokerHits).toBe(0);
+    expect(geminiBodies).toHaveLength(1);
+    expect(geminiBodies[0]!.tools).toEqual([{ googleSearch: {} }]);
+
+    const streamed: Json[] = [];
+    for await (const data of parseSseEvents(res.body!)) streamed.push(JSON.parse(data) as Json);
+    const completed = streamed.find((e) => e.type === "response.completed")!.response as Json;
+    const output = completed.output as Json[];
+    expect(
+      output.some((item) => item.type === "web_search_call" && item.status === "completed"),
+    ).toBe(true);
+
+    // Turn 2 replay includes the native web_search_call without a broker marker and succeeds
+    const nextPrepared = prepareGemini(
+      {
+        model: "gemini-4-neon",
+        tools: [{ type: "web_search" }],
+        input: [
+          { role: "user", content: "Search for crabex docs" },
+          ...output,
+          { role: "user", content: "Follow up question" },
+        ],
+      },
+      geminiRoute,
+      key,
+    );
+    expect(nextPrepared.body.tools).toEqual([{ googleSearch: {} }]);
+  });
 });

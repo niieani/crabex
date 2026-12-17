@@ -279,6 +279,7 @@ function assertImplemented(
     (api === "responses" && type === "custom" && action === "translate") ||
     (type === "tool_search" && action === "translate") ||
     (translatedApi && type === "web_search" && action === "broker") ||
+    (api === "gemini" && type === "web_search" && action === "translate") ||
     (translatedApi &&
       action === "translate" &&
       (type === "function" || type === "namespace" || type === "custom"))

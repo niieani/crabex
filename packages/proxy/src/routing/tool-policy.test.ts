@@ -30,6 +30,12 @@ describe("applyRouteToolPolicy", () => {
       "omit",
       "reject",
     ]);
+    expect(allowedToolActions("gemini", "http").web_search).toEqual([
+      "translate",
+      "broker",
+      "omit",
+      "reject",
+    ]);
     expect(allowedToolActions("anthropic-messages", "http").other).toEqual(["omit", "reject"]);
   });
   it("accepts custom translation only on an HTTP Responses bridge", () => {
@@ -88,6 +94,27 @@ describe("applyRouteToolPolicy", () => {
     expect(() => parseModelRouteSet([{ ...config, search_broker: { route: "" } }])).toThrow(
       "search_broker.route",
     );
+  });
+
+  it("allows native web search translation only on Gemini routes", () => {
+    const geminiTranslated = modelRouteFromConfig(
+      parseModelRouteSet([
+        {
+          ...base,
+          api: "gemini" as const,
+          tool_policy: { web_search: "translate" },
+        },
+      ]).routes[0]!,
+    );
+    expect(geminiTranslated.toolPolicy.web_search).toBe("translate");
+    expect(() =>
+      parseModelRouteSet([
+        { ...base, api: "anthropic-messages", tool_policy: { web_search: "translate" } },
+      ]),
+    ).toThrow("not implemented");
+    expect(() =>
+      parseModelRouteSet([{ ...base, api: "responses", tool_policy: { web_search: "translate" } }]),
+    ).toThrow("not implemented");
   });
 
   it("preserves legacy outbound tools and removes a typed choice for an omitted declaration", () => {
