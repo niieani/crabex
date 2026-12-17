@@ -21,6 +21,7 @@ import type { StatsStore } from "../recording/stats-store.ts";
 import { classifyHarness, type HarnessIdentity } from "../context/harness.ts";
 import type { Transformation } from "../context/transformation.ts";
 import type { ConfigBundleOverride } from "../config/config-bundle-store.ts";
+import type { ModelCatalogStore } from "../config/model-catalog-store.ts";
 import type { ProxyConfigStore } from "../config/proxy-config-store.ts";
 import type { UpstreamCacheStore } from "../config/upstream-cache.ts";
 import { transformModelDefinitions } from "../context/transform.ts";
@@ -128,7 +129,9 @@ export interface ReverseProxyOptions {
   configBundleSource?: ConfigBundleSource;
   browserWorkaround?: BrowserWorkaroundSource;
   upstreamCache?: UpstreamCacheStore;
-  /** Baked-in model catalog; defaults to the packaged fixture. */
+  /** Dynamic model catalog store; falls back to the packaged fixture when omitted. */
+  modelCatalog?: Pick<ModelCatalogStore, "models">;
+  /** Baked-in model catalog override (mainly for tests); defaults to modelCatalog or packaged fixture. */
   fixtureModels?: ModelDefinition[];
   /** Shared circuit-breaker registry for route targets; defaults to a fresh one. */
   breakers?: TargetBreakers;
@@ -241,7 +244,8 @@ export async function startReverseProxy(options: ReverseProxyOptions): Promise<R
   const modelRouteSource = options.modelRouteSource ?? {
     get: () => ({ routes: [], adjustments: [], fixturePins: [] }),
   };
-  const fixtureModels = options.fixtureModels ?? modelsFixture();
+  const getFixtureModels = () =>
+    options.fixtureModels ?? options.modelCatalog?.models() ?? modelsFixture();
   const breakers = options.breakers ?? new TargetBreakers();
   const liveRequests = options.liveRequests ?? new LiveRequestStore();
   const storedResponses = options.sessionCacheDirectory
@@ -387,7 +391,7 @@ export async function startReverseProxy(options: ReverseProxyOptions): Promise<R
         modelRouteSource,
         upstreamCache,
         options.project,
-        fixtureModels,
+        getFixtureModels,
         breakers,
         liveRequests,
         storedResponses,
@@ -655,7 +659,7 @@ async function proxyHttpRequest(
   modelRouteSource: ModelRouteSource,
   upstreamCache: UpstreamCacheStore | undefined,
   project: string | undefined,
-  fixtureModels: ModelDefinition[],
+  getFixtureModels: () => ModelDefinition[],
   breakers: TargetBreakers,
   liveRequests: LiveRequestStore,
   storedResponses: StoredResponseRegistry,
@@ -1093,7 +1097,7 @@ async function proxyHttpRequest(
       return await transformModelsResponse(downstream, {
         routes,
         adjustments: routeSet.adjustments,
-        fixture: { models: fixtureModels, pins: routeSet.fixturePins },
+        fixture: { models: getFixtureModels(), pins: routeSet.fixturePins },
         preferNativeSpawnModels:
           routedAgents?.enabled === true && routedAgents.prefer_native_spawn_models,
         observe:

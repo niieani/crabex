@@ -22,9 +22,10 @@ export interface ModelsFixtureOptions {
 export function validateTemplateReplacements(
   set: ModelRouteSetData,
   upstreamResponse?: unknown,
+  fixtureModels: ModelDefinition[] = modelsFixture(),
 ): void {
   const templates = resolveTemplates(upstreamResponse, {
-    models: modelsFixture(),
+    models: fixtureModels,
     pins: set.fixture_pins,
   });
   for (const [index, route] of set.routes.entries()) {

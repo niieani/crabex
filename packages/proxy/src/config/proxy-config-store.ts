@@ -16,6 +16,17 @@ export interface RouteSourceConfig {
   timeout_ms?: number;
 }
 
+export interface ModelCatalogConfig {
+  /** Whether to fetch the upstream model catalog automatically (default true). */
+  enabled?: boolean;
+  /** Override the upstream models.json URL (default official Codex catalog URL). */
+  url?: string;
+  /** Periodic refresh interval in seconds (default 86400; 0 disables periodic polling). */
+  refresh_interval_sec?: number;
+  /** Fetch timeout in ms (default 10000). */
+  timeout_ms?: number;
+}
+
 export interface ProxyConfig {
   version: 1;
   appsAuthRelay: boolean;
@@ -34,6 +45,8 @@ export interface ProxyConfig {
   shared_login: { enabled: boolean; listen: string; refresh: boolean };
   /** External commands that supply model routes; only editable in the config file. */
   route_sources?: RouteSourceConfig[];
+  /** Upstream model catalog refresh settings; only editable in the config file. */
+  model_catalog?: ModelCatalogConfig;
 }
 
 const DEFAULT_SHARED_LOGIN: ProxyConfig["shared_login"] = {
@@ -94,6 +107,7 @@ export function parseProxyConfig(value: unknown): ProxyConfig {
       "invalid proxy config: routed_agents.prefer_native_spawn_models must be boolean",
     );
   const routeSources = parseRouteSources(config.route_sources);
+  const modelCatalog = parseModelCatalogConfig(config.model_catalog);
   return {
     version: 1,
     shared_login: parseSharedLogin(config.shared_login),
@@ -108,6 +122,52 @@ export function parseProxyConfig(value: unknown): ProxyConfig {
       prefer_native_spawn_models: (preferNativeSpawnModels as boolean | undefined) ?? false,
     },
     ...(routeSources === undefined ? {} : { route_sources: routeSources }),
+    ...(modelCatalog === undefined ? {} : { model_catalog: modelCatalog }),
+  };
+}
+
+function parseModelCatalogConfig(value: unknown): ModelCatalogConfig | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== "object" || value === null || Array.isArray(value))
+    throw new Error("invalid proxy config: model_catalog must be an object");
+  const record = value as Record<string, unknown>;
+  if (record.enabled !== undefined && typeof record.enabled !== "boolean")
+    throw new Error("invalid proxy config: model_catalog.enabled must be boolean");
+  if (record.url !== undefined) {
+    if (typeof record.url !== "string" || record.url.trim().length === 0)
+      throw new Error("invalid proxy config: model_catalog.url must be a valid http(s) URL");
+    let parsed: URL;
+    try {
+      parsed = new URL(record.url);
+    } catch {
+      throw new Error("invalid proxy config: model_catalog.url must be a valid http(s) URL");
+    }
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:")
+      throw new Error("invalid proxy config: model_catalog.url must be a valid http(s) URL");
+  }
+  if (
+    record.refresh_interval_sec !== undefined &&
+    (typeof record.refresh_interval_sec !== "number" ||
+      !Number.isFinite(record.refresh_interval_sec) ||
+      record.refresh_interval_sec < 0)
+  )
+    throw new Error(
+      "invalid proxy config: model_catalog.refresh_interval_sec must be a non-negative number",
+    );
+  if (
+    record.timeout_ms !== undefined &&
+    (typeof record.timeout_ms !== "number" ||
+      !Number.isFinite(record.timeout_ms) ||
+      record.timeout_ms <= 0)
+  )
+    throw new Error("invalid proxy config: model_catalog.timeout_ms must be a positive number");
+  return {
+    ...(record.enabled === undefined ? {} : { enabled: record.enabled }),
+    ...(record.url === undefined ? {} : { url: record.url as string }),
+    ...(record.refresh_interval_sec === undefined
+      ? {}
+      : { refresh_interval_sec: record.refresh_interval_sec }),
+    ...(record.timeout_ms === undefined ? {} : { timeout_ms: record.timeout_ms }),
   };
 }
 
@@ -216,6 +276,7 @@ export async function openProxyConfigStore(path: string): Promise<ProxyConfigSto
               command: [...source.command],
             })),
           }),
+      ...(config.model_catalog === undefined ? {} : { model_catalog: { ...config.model_catalog } }),
     }),
     async replace(value) {
       const next = parseProxyConfig({
@@ -225,6 +286,9 @@ export async function openProxyConfigStore(path: string): Promise<ProxyConfigSto
         shared_login: value.shared_login ?? config.shared_login,
         ...(value.route_sources === undefined && config.route_sources !== undefined
           ? { route_sources: config.route_sources }
+          : {}),
+        ...(value.model_catalog === undefined && config.model_catalog !== undefined
+          ? { model_catalog: config.model_catalog }
           : {}),
       });
       await mkdir(dirname(path), { recursive: true });

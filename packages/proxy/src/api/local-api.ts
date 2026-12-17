@@ -20,6 +20,7 @@ import {
   EMPTY_CONFIG_BUNDLE_OVERRIDE,
   parseConfigBundleOverride,
 } from "../config/config-bundle-store.ts";
+import type { ModelCatalogStore } from "../config/model-catalog-store.ts";
 import type { ModelRouteStore } from "../config/model-route-store.ts";
 import {
   resolveEffectiveModelRouteSet,
@@ -65,12 +66,14 @@ export function createLocalApi(options: {
   allowAppsAuthRelay?: boolean;
   sharedLogin?: (request: Request, peer: string | undefined) => Promise<Response | undefined>;
   upstreamCache: UpstreamCacheStore;
+  modelCatalog?: ModelCatalogStore;
   breakers?: { openBreakers(): Record<string, string> };
   stats?: StatsStore;
   requests?: LiveRequestStore;
 }): LocalApi {
   // Without a proxy config file there is nothing to gate on (embedded and test use).
   const localPolicyAllowed = () => options.proxyConfig?.get().local_policy_override ?? true;
+  const getFixtureModels = () => options.modelCatalog?.models() ?? modelsFixture();
   return {
     async handle(request, peer) {
       const url = new URL(request.url);
@@ -103,6 +106,10 @@ export function createLocalApi(options: {
             if (Object.hasOwn(update, "route_sources"))
               throw new Error(
                 `route_sources can only be changed by editing ${options.proxyConfig.path}`,
+              );
+            if (Object.hasOwn(update, "model_catalog"))
+              throw new Error(
+                `model_catalog can only be changed by editing ${options.proxyConfig.path}`,
               );
             const current = options.proxyConfig.get();
             const routedAgentUpdate = (update as Record<string, unknown>).routed_agents;
@@ -185,7 +192,13 @@ export function createLocalApi(options: {
           return json(options.upstreamCache.get());
         }
         if (url.pathname === `${API_PREFIX}/models-fixture` && request.method === "GET") {
-          return json({ models: modelsFixture() });
+          return json(modelsFixtureResponse(options.modelCatalog));
+        }
+        if (url.pathname === `${API_PREFIX}/models-fixture/refresh` && request.method === "POST") {
+          if (options.modelCatalog !== undefined) {
+            await options.modelCatalog.refresh();
+          }
+          return json(modelsFixtureResponse(options.modelCatalog));
         }
         if (url.pathname === `${API_PREFIX}/preview` && request.method === "POST") {
           const body = (await request.json()) as Record<string, unknown>;
@@ -247,7 +260,11 @@ export function createLocalApi(options: {
             options.modelRoutes.get(),
             snapshots,
           );
-          validateTemplateReplacements(set, options.upstreamCache.get().models?.body);
+          validateTemplateReplacements(
+            set,
+            options.upstreamCache.get().models?.body,
+            getFixtureModels(),
+          );
           await options.modelRoutes.replace(set);
           const effective = resolveEffectiveModelRouteSet(options.modelRoutes.get(), snapshots);
           return json(modelRoutesResponse(effective, options));
@@ -328,9 +345,35 @@ export function createLocalApi(options: {
   };
 }
 
+function modelsFixtureResponse(modelCatalog?: ModelCatalogStore): Record<string, unknown> {
+  if (modelCatalog === undefined) {
+    return {
+      models: modelsFixture(),
+      source: "bundled",
+      fetched_at: null,
+      last_attempt_at: null,
+      last_error: null,
+      refreshing: false,
+    };
+  }
+  const status = modelCatalog.status();
+  return {
+    models: modelCatalog.models(),
+    source: status.source,
+    fetched_at: status.fetched_at,
+    last_attempt_at: status.last_attempt_at,
+    last_error: status.last_error,
+    refreshing: status.refreshing,
+  };
+}
+
 function modelRoutesResponse(
   set: EffectiveModelRouteSetData,
-  options: { upstreamCache: UpstreamCacheStore; proxyConfig?: ProxyConfigStore },
+  options: {
+    upstreamCache: UpstreamCacheStore;
+    proxyConfig?: ProxyConfigStore;
+    modelCatalog?: ModelCatalogStore;
+  },
 ): Record<string, unknown> {
   const routes = set.routes.map(modelRouteFromConfig);
   const cached = options.upstreamCache.get().models;
@@ -339,7 +382,7 @@ function modelRoutesResponse(
   if (cached !== undefined) {
     try {
       const advertised = transformModels(cached.body, routes, set.adjustments, {
-        models: modelsFixture(),
+        models: options.modelCatalog?.models() ?? modelsFixture(),
         pins: set.fixture_pins,
       }).models;
       const settings = options.proxyConfig?.get().routed_agents;

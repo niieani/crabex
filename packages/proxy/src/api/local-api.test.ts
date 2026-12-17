@@ -14,6 +14,7 @@ import type { ModelRouteConfig, ModelRouteSetData } from "../routing/model-route
 import { StatsStore } from "../recording/stats-store.ts";
 import { createLocalApi } from "./local-api.ts";
 import { openProxyConfigStore } from "../config/proxy-config-store.ts";
+import { openModelCatalogStore } from "../config/model-catalog-store.ts";
 import { openModelRouteStore } from "../config/model-route-store.ts";
 import { openRouteSourceManager } from "../config/route-source-manager.ts";
 import { allowedToolActions } from "../routing/tool-policy.ts";
@@ -1292,6 +1293,112 @@ describe("route sources local API", () => {
       ]);
     } finally {
       await routeSources.close();
+    }
+  });
+
+  it("serves and refreshes the dynamic model catalog via /models-fixture endpoints and uses it for template validation", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "act-local-api-catalog-"));
+    const proxyConfig = await openProxyConfigStore(join(dir, "config.json"));
+    const modelCatalog = await openModelCatalogStore({
+      cachePath: join(dir, "models-catalog-cache.json"),
+      url: "https://example.test/models.json",
+      now: () => new Date("2026-12-17T15:00:00.000Z"),
+      fetch: async () =>
+        Response.json({
+          models: [
+            {
+              slug: "gpt-99-new",
+              display_name: "GPT 99 New",
+              priority: 1,
+              visibility: "list",
+              model_messages: {
+                instructions_template: "Hello NEW_MODEL_MARKER world",
+              },
+            },
+          ],
+        }),
+    });
+    const modelRoutes = await openModelRouteStore(join(dir, "model-routes.json"), undefined, () =>
+      modelCatalog.models(),
+    );
+    const api = createLocalApi({
+      snapshots: { list: async () => [], preview: async () => undefined },
+      transformations: {
+        get: () => ({ version: 1, transformations: [] }),
+        replace: async () => {},
+      },
+      ...stubSources({}),
+      proxyConfig,
+      modelRoutes,
+      modelCatalog,
+    });
+
+    try {
+      const initial = await api.handle(new Request("http://localhost/__crabex/api/models-fixture"));
+      expect(initial?.status).toBe(200);
+      const initialBody = (await initial!.json()) as {
+        models: Array<{ slug: string }>;
+        source: string;
+        fetched_at: string | null;
+      };
+      expect(initialBody.source).toBe("bundled");
+      expect(initialBody.fetched_at).toBeNull();
+      expect(initialBody.models.some((model) => model.slug === "gpt-99-new")).toBe(false);
+
+      const refreshed = await api.handle(
+        new Request("http://localhost/__crabex/api/models-fixture/refresh", { method: "POST" }),
+      );
+      expect(refreshed?.status).toBe(200);
+      const refreshedBody = (await refreshed!.json()) as {
+        models: Array<{ slug: string }>;
+        source: string;
+        fetched_at: string | null;
+        last_error: string | null;
+      };
+      expect(refreshedBody.source).toBe("cached");
+      expect(refreshedBody.fetched_at).toBe("2026-12-17T15:00:00.000Z");
+      expect(refreshedBody.last_error).toBeNull();
+      expect(refreshedBody.models.map((model) => model.slug)).toEqual(["gpt-99-new"]);
+
+      // Route using the newly fetched template slug validates template_replacements against the live catalog
+      const saved = await api.handle(
+        new Request("http://localhost/__crabex/api/model-routes", {
+          method: "PUT",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            version: 1,
+            routes: [
+              {
+                ...routeConfigs[0]!,
+                model: {
+                  ...routeConfigs[0]!.model,
+                  template_slug: "gpt-99-new",
+                  template_replacements: [{ find: "NEW_MODEL_MARKER", replace: "CUSTOM" }],
+                },
+              },
+            ],
+          }),
+        }),
+      );
+      expect(saved?.status).toBe(200);
+
+      // Editing model_catalog through PUT /__crabex/api/proxy-config is rejected
+      const rejected = await api.handle(
+        new Request("http://localhost/__crabex/api/proxy-config", {
+          method: "PUT",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            version: 1,
+            model_catalog: { url: "https://evil.example/models.json" },
+          }),
+        }),
+      );
+      expect(rejected?.status).toBe(400);
+      expect(await rejected!.json()).toEqual({
+        error: `model_catalog can only be changed by editing ${proxyConfig.path}`,
+      });
+    } finally {
+      await modelCatalog.close();
     }
   });
 });

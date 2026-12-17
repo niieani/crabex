@@ -343,6 +343,11 @@ export type ModelDefinition = Record<string, unknown> & { slug: string };
 
 export interface ModelsFixture {
   models: ModelDefinition[];
+  source?: "cached" | "bundled";
+  fetched_at?: string | null;
+  last_attempt_at?: string | null;
+  last_error?: string | null;
+  refreshing?: boolean;
 }
 
 export interface UpstreamObservation {

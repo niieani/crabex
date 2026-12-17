@@ -16,6 +16,7 @@ import { createCodexConfigManager, migrateCodexConfigFile } from "./config/codex
 import { migrateLocalDataDirectory } from "./config/legacy-migration.ts";
 import { openProxyConfigStore } from "./config/proxy-config-store.ts";
 import { gateConfigBundleOverride, openConfigBundleStore } from "./config/config-bundle-store.ts";
+import { openModelCatalogStore } from "./config/model-catalog-store.ts";
 import { openModelRouteStore } from "./config/model-route-store.ts";
 import {
   createEffectiveModelRouteStore,
@@ -133,9 +134,18 @@ async function main(): Promise<void> {
   });
   const transformationStore = await openTransformationStore(options.transformationsPath);
   const upstreamCacheStore = await openUpstreamCacheStore(options.upstreamCachePath);
+  const modelCatalogConfig = proxyConfig.get().model_catalog;
+  const modelCatalogStore = await openModelCatalogStore({
+    cachePath: join(dirname(options.upstreamCachePath), "models-catalog-cache.json"),
+    enabled: modelCatalogConfig?.enabled,
+    url: modelCatalogConfig?.url,
+    refreshIntervalSec: modelCatalogConfig?.refresh_interval_sec,
+    timeoutMs: modelCatalogConfig?.timeout_ms,
+  });
   const modelRouteStore = await openModelRouteStore(
     options.modelRoutesPath,
     () => upstreamCacheStore.get().models?.body,
+    () => modelCatalogStore.models(),
   );
   const routeSourceManager = await openRouteSourceManager({
     sources: proxyConfig.get().route_sources ?? [],
@@ -155,6 +165,7 @@ async function main(): Promise<void> {
       upstreamCache: upstreamCacheStore,
       modelRoutes: effectiveModelRoutes,
       transformations: transformationStore,
+      modelCatalog: modelCatalogStore,
     },
     { path: options.snapshotCachePath },
   );
@@ -212,6 +223,7 @@ async function main(): Promise<void> {
         gateConfigBundleOverride(configBundleStore.get(), proxyConfig.get().local_policy_override),
     },
     upstreamCache: upstreamCacheStore,
+    modelCatalog: modelCatalogStore,
     sessionCacheDirectory: dirname(options.snapshotCachePath),
     breakers: targetBreakers,
     stats: statsStore,
@@ -230,6 +242,7 @@ async function main(): Promise<void> {
       routeSources: routeSourceManager,
       configBundle: configBundleStore,
       upstreamCache: upstreamCacheStore,
+      modelCatalog: modelCatalogStore,
       breakers: targetBreakers,
       stats: statsStore,
       requests: liveRequests,
@@ -240,11 +253,13 @@ async function main(): Promise<void> {
     }),
   });
 
+  modelCatalogStore.start();
   routeSourceManager.start();
   process.stdout.write(
     `Crabex UI & proxy: ${proxy.origin}\ncapturing to ${options.capturesDirectory} (kept ${options.captureRetentionDays} days, up to ${Math.round(options.captureMaxBytes / 1024 / 1024)} MiB)\n`,
   );
   await waitForShutdownSignal();
+  await modelCatalogStore.close();
   await routeSourceManager.close();
   await sharedLogin.close();
   await proxy.close();

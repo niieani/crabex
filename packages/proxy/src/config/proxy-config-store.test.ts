@@ -193,4 +193,57 @@ describe("proxy config", () => {
       { id: "gateway", command: ["sync-cli"] },
     ]);
   });
+
+  it("validates model_catalog and preserves it across store updates", async () => {
+    const parsed = parseProxyConfig({
+      version: 1,
+      model_catalog: {
+        enabled: true,
+        url: "https://example.test/models.json",
+        refresh_interval_sec: 3600,
+        timeout_ms: 5000,
+      },
+    });
+    expect(parsed.model_catalog).toEqual({
+      enabled: true,
+      url: "https://example.test/models.json",
+      refresh_interval_sec: 3600,
+      timeout_ms: 5000,
+    });
+
+    expect(() => parseProxyConfig({ version: 1, model_catalog: "bad" })).toThrow(
+      /model_catalog must be an object/,
+    );
+    expect(() => parseProxyConfig({ version: 1, model_catalog: { enabled: "yes" } })).toThrow(
+      /model_catalog\.enabled/,
+    );
+    expect(() =>
+      parseProxyConfig({ version: 1, model_catalog: { url: "file:///etc/passwd" } }),
+    ).toThrow(/model_catalog\.url/);
+    expect(() =>
+      parseProxyConfig({ version: 1, model_catalog: { refresh_interval_sec: -1 } }),
+    ).toThrow(/model_catalog\.refresh_interval_sec/);
+    expect(() => parseProxyConfig({ version: 1, model_catalog: { timeout_ms: 0 } })).toThrow(
+      /model_catalog\.timeout_ms/,
+    );
+
+    const path = join(await mkdtemp(join(tmpdir(), "act-proxy-config-catalog-")), "config.json");
+    await Bun.write(
+      path,
+      JSON.stringify({
+        version: 1,
+        model_catalog: { enabled: false, url: "https://example.test/catalog.json" },
+      }),
+    );
+    const store = await openProxyConfigStore(path);
+    await store.replace({ version: 1, appsAuthRelay: false });
+    expect(store.get().model_catalog).toEqual({
+      enabled: false,
+      url: "https://example.test/catalog.json",
+    });
+    expect(JSON.parse(await readFile(path, "utf8")).model_catalog).toEqual({
+      enabled: false,
+      url: "https://example.test/catalog.json",
+    });
+  });
 });

@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { mkdir, open, readdir, readFile, rename, stat, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
+import type { ModelCatalogStore } from "../config/model-catalog-store.ts";
 import type { ModelRouteStore } from "../config/model-route-store.ts";
 import type { TransformationStore } from "../config/transformation-store.ts";
 import type { UpstreamCacheStore } from "../config/upstream-cache.ts";
@@ -38,7 +39,9 @@ export interface CaptureRepositoryCollaborators {
   upstreamCache?: UpstreamCacheStore;
   modelRoutes?: ModelRouteStore;
   transformations?: TransformationStore;
-  /** Baked-in model catalog; defaults to the packaged fixture. */
+  /** Dynamic model catalog store; falls back to the packaged fixture when omitted. */
+  modelCatalog?: Pick<ModelCatalogStore, "models">;
+  /** Baked-in model catalog override; defaults to modelCatalog or the packaged fixture. */
   fixtureModels?: ModelDefinition[];
 }
 
@@ -323,7 +326,10 @@ export class FileCaptureRepository implements SnapshotSource {
   ): Promise<SnapshotModelContext | undefined> {
     const observed = this.#collaborators.upstreamCache?.get().models?.body;
     const observedList = observedModels(observed) ?? [];
-    const fixtureModels = this.#collaborators.fixtureModels ?? modelsFixture();
+    const fixtureModels =
+      this.#collaborators.fixtureModels ??
+      this.#collaborators.modelCatalog?.models() ??
+      modelsFixture();
     const observedSlugs = new Set(observedList.map((model) => model.slug));
     // Observed upstream models win; fixture-only models are appended so their
     // strings still appear in the catalog (and can template routes).
