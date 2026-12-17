@@ -74,7 +74,7 @@ export function RouteCapabilities({
     TOOL_KEYS.every((type) => actions[type].includes(effective[type]));
   const broker = route.search_broker?.route ?? defaultBroker;
   const brokerIssue =
-    route.api === "anthropic-messages" &&
+    (route.api === "anthropic-messages" || route.api === "gemini") &&
     (route.search_broker !== undefined || effective?.web_search === "broker")
       ? brokerRouteIssue(broker, routes)
       : undefined;
@@ -178,7 +178,7 @@ export function RouteCapabilities({
           )}
         </section>
 
-        {route.api === "anthropic-messages" ? (
+        {route.api === "anthropic-messages" || route.api === "gemini" ? (
           <section className="border-t border-line/60 pt-4">
             <label className="text-xs font-semibold" htmlFor={`broker-${route.model.slug}`}>
               Search broker override

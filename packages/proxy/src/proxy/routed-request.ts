@@ -80,7 +80,12 @@ export function prepareRoutedRequest(context: RoutedRequestContext): RoutedReque
   let agentPayload: Payload;
   try {
     const sanitized = sanitizeMixedProviderHistory(policy.payload, {
-      target: route.api === "anthropic-messages" ? "anthropic" : "responses",
+      target:
+        route.api === "anthropic-messages"
+          ? "anthropic"
+          : route.api === "gemini"
+            ? "gemini"
+            : "responses",
       sourceFamily: context.sourceFamily,
       targetFamily: context.targetFamily,
     });
@@ -131,6 +136,7 @@ export function prepareRoutedRequest(context: RoutedRequestContext): RoutedReque
     const routedAgents =
       context.routedAgents &&
       route.api !== "anthropic-messages" &&
+      route.api !== "gemini" &&
       route.handoffClass === "native-encrypted"
         ? new NativeRoutedAgentsBridge(
             context.routes

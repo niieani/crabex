@@ -386,6 +386,7 @@ function RouteCard({
             <Tag>{route.upstream}</Tag>
             {route.transport === undefined ? null : <Tag>{route.transport}</Tag>}
             {route.api === "anthropic-messages" ? <Tag>Anthropic Messages</Tag> : null}
+            {route.api === "gemini" ? <Tag>Gemini</Tag> : null}
             {route.upstream_model === undefined ? null : <Tag>as:{route.upstream_model}</Tag>}
             {(route.targets ?? []).map((target) => (
               <Tag key={target.upstream_model ?? "default"}>
@@ -744,9 +745,11 @@ function RouteEditor({
   onCreate: (route: ModelRouteConfig) => void;
   templateSlugs: string[];
 }) {
-  const [api, setApi] = useState<"responses" | "anthropic-messages">("responses");
+  const [api, setApi] = useState<"responses" | "anthropic-messages" | "gemini">("responses");
   const [maxTokens, setMaxTokens] = useState("32768");
   const [thinking, setThinking] = useState<"adaptive" | "budget" | "disabled">("adaptive");
+  const [geminiMaxTokens, setGeminiMaxTokens] = useState("65536");
+  const [geminiThinking, setGeminiThinking] = useState<"level" | "budget" | "disabled">("level");
   const [slug, setSlug] = useState("");
   const [displayName, setDisplayName] = useState("");
   const [description, setDescription] = useState("");
@@ -781,7 +784,13 @@ function RouteEditor({
             transport: "http",
             anthropic: { max_tokens: Number(maxTokens), thinking },
           } as const)
-        : {}),
+        : api === "gemini"
+          ? ({
+              api,
+              transport: "http",
+              gemini: { max_tokens: Number(geminiMaxTokens), thinking: geminiThinking },
+            } as const)
+          : {}),
       authorization_env: authorizationEnv.trim(),
       enabled: true,
       model: {
@@ -814,6 +823,7 @@ function RouteEditor({
         >
           <option value="responses">OpenAI Responses</option>
           <option value="anthropic-messages">Anthropic Messages (including Bedrock Mantle)</option>
+          <option value="gemini">Google Gemini</option>
         </select>
       </Field>
       {api === "anthropic-messages" ? (
@@ -835,6 +845,30 @@ function RouteEditor({
               onChange={(event) => setThinking(event.target.value as typeof thinking)}
             >
               <option value="adaptive">Adaptive</option>
+              <option value="budget">Token budget</option>
+              <option value="disabled">Disabled</option>
+            </select>
+          </Field>
+        </div>
+      ) : api === "gemini" ? (
+        <div className="grid grid-cols-2 gap-2">
+          <Field label="Maximum output tokens">
+            <input
+              type="number"
+              min="1"
+              required
+              className="input"
+              value={geminiMaxTokens}
+              onChange={(event) => setGeminiMaxTokens(event.target.value)}
+            />
+          </Field>
+          <Field label="Thinking">
+            <select
+              className="input"
+              value={geminiThinking}
+              onChange={(event) => setGeminiThinking(event.target.value as typeof geminiThinking)}
+            >
+              <option value="level">Thinking level</option>
               <option value="budget">Token budget</option>
               <option value="disabled">Disabled</option>
             </select>

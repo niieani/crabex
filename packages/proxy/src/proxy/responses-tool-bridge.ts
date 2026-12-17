@@ -289,7 +289,7 @@ export function createResponsesToolBridge(
   route: Pick<ModelRoute, "api" | "model" | "toolPolicy" | "handoffClass">,
   declarations: unknown,
 ): ResponsesToolBridge | undefined {
-  if (route.api === "anthropic-messages") return undefined;
+  if (route.api === "anthropic-messages" || route.api === "gemini") return undefined;
   const modes = {
     custom: route.toolPolicy.custom === "translate",
     search: route.toolPolicy.tool_search === "translate",

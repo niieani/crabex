@@ -5,7 +5,7 @@ export type ToolPolicyKey = ToolType | "other";
 export type ToolAction = "pass" | "translate" | "broker" | "omit" | "reject";
 export type ToolPolicy = Record<ToolPolicyKey, ToolAction>;
 export type ToolPolicyConfig = Partial<ToolPolicy>;
-export type ToolPolicyApi = "responses" | "anthropic-messages";
+export type ToolPolicyApi = "responses" | "anthropic-messages" | "gemini";
 export type ToolPolicyActions = Record<ToolPolicyKey, ToolAction[]>;
 
 export class ToolPolicyError extends Error {}
@@ -262,7 +262,7 @@ function choiceMatches(
 }
 
 function defaultsFor(api: ToolPolicyApi): ToolPolicy {
-  return api === "anthropic-messages" ? ANTHROPIC_DEFAULTS : RESPONSE_DEFAULTS;
+  return api === "anthropic-messages" || api === "gemini" ? ANTHROPIC_DEFAULTS : RESPONSE_DEFAULTS;
 }
 
 function assertImplemented(
@@ -271,14 +271,15 @@ function assertImplemented(
   action: ToolAction,
   source: string,
 ) {
+  const translatedApi = api === "anthropic-messages" || api === "gemini";
   if (
     action === "reject" ||
     action === "omit" ||
     (api === "responses" && action === "pass") ||
     (api === "responses" && type === "custom" && action === "translate") ||
     (type === "tool_search" && action === "translate") ||
-    (api === "anthropic-messages" && type === "web_search" && action === "broker") ||
-    (api === "anthropic-messages" &&
+    (translatedApi && type === "web_search" && action === "broker") ||
+    (translatedApi &&
       action === "translate" &&
       (type === "function" || type === "namespace" || type === "custom"))
   ) {

@@ -7,6 +7,7 @@ import {
 } from "../config/browser-workaround.ts";
 import { mergeConfigBundles } from "../config/config-bundle-merge.ts";
 import { anthropicFetch } from "./anthropic/adapter.ts";
+import { geminiFetch } from "./gemini/adapter.ts";
 import {
   brokerFailureSummary,
   SearchBrokerRouteError,
@@ -506,7 +507,12 @@ export async function startReverseProxy(options: ReverseProxyOptions): Promise<R
               if (policyRoute !== undefined) {
                 const policy = applyRouteToolPolicy(policyRoute, liveInspected.payload);
                 const sanitized = sanitizeMixedProviderHistory(policy.payload, {
-                  target: policyRoute.api === "anthropic-messages" ? "anthropic" : "responses",
+                  target:
+                    policyRoute.api === "anthropic-messages"
+                      ? "anthropic"
+                      : policyRoute.api === "gemini"
+                        ? "gemini"
+                        : "responses",
                   sourceFamily: historySourceFamily,
                   targetFamily,
                 });
@@ -881,14 +887,38 @@ async function proxyHttpRequest(
                             ),
                         },
                   )
-                : undefined,
+                : routedRequest.route.api === "gemini"
+                  ? geminiFetch(
+                      routedRequest.route,
+                      anthropicKey,
+                      request.signal,
+                      requestUrl.pathname.endsWith("/compact"),
+                      brokerRoute === undefined
+                        ? undefined
+                        : {
+                            route: brokerRoute,
+                            breakers,
+                            onResult: (result) =>
+                              noteBrokerResult(
+                                liveRequests,
+                                liveRequestId,
+                                brokerRoute.model.slug,
+                                result,
+                              ),
+                          },
+                    )
+                  : undefined,
             breakers,
             onEvent:
               liveRequestId === undefined
                 ? undefined
                 : (event) => updateLiveRequestFromFailover(liveRequests, liveRequestId!, event),
             requestFor: (routeTarget) => ({
-              url: responseTargetUrl(routedRequest.route, requestUrl.search),
+              url: responseTargetUrl(
+                routedRequest.route,
+                requestUrl.search,
+                routeTarget.upstreamModel,
+              ),
               init: {
                 method: request.method,
                 headers,
@@ -952,6 +982,7 @@ async function proxyHttpRequest(
     const translatedStream =
       toolBridge !== undefined &&
       routedRequest?.route.api !== "anthropic-messages" &&
+      routedRequest?.route.api !== "gemini" &&
       response.ok &&
       routedBody !== null &&
       response.headers.get("content-type")?.includes("text/event-stream");
@@ -967,6 +998,7 @@ async function proxyHttpRequest(
     const translatedJson =
       toolBridge !== undefined &&
       routedRequest?.route.api !== "anthropic-messages" &&
+      routedRequest?.route.api !== "gemini" &&
       response.ok &&
       !translatedStream &&
       response.headers.get("content-type")?.includes("application/json");
@@ -990,7 +1022,8 @@ async function proxyHttpRequest(
       }
     }
     if (
-      routedRequest?.route.api === "anthropic-messages" &&
+      (routedRequest?.route.api === "anthropic-messages" ||
+        routedRequest?.route.api === "gemini") &&
       routing &&
       response.headers.get("content-type")?.includes("application/json")
     ) {
@@ -1565,11 +1598,31 @@ async function runBridgedCreate(
                     ),
                 },
           )
-        : undefined,
+        : route.api === "gemini"
+          ? geminiFetch(
+              route,
+              data.anthropicKey,
+              data.bridgeAbort.signal,
+              false,
+              brokerRoute === undefined
+                ? undefined
+                : {
+                    route: brokerRoute,
+                    breakers: bridge.breakers,
+                    onResult: (result) =>
+                      noteBrokerResult(
+                        data.liveRequests,
+                        liveRequestId,
+                        brokerRoute!.model.slug,
+                        result,
+                      ),
+                  },
+            )
+          : undefined,
     breakers: bridge.breakers,
     onEvent: (event) => updateLiveRequestFromFailover(data.liveRequests, liveRequestId, event),
     requestFor: (target) => ({
-      url: responseTargetUrl(route, bridge.search),
+      url: responseTargetUrl(route, bridge.search, target.upstreamModel),
       init: {
         method: "POST",
         headers: {

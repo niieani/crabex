@@ -57,3 +57,37 @@ it("creates an Anthropic route with HTTP and selected thinking/output limits", a
     upstream_model: "anthropic.claude-sonnet-5",
   });
 });
+
+it("creates a Gemini route with HTTP and selected thinking/output limits", async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(
+    <QueryClientProvider client={client}>
+      <ModelRoutesPage />
+    </QueryClientProvider>,
+  );
+  await screen.findByRole("button", { name: "Add route" });
+  fireEvent.change(screen.getByLabelText("Upstream API"), {
+    target: { value: "gemini" },
+  });
+  for (const [label, value] of Object.entries({
+    Slug: "gemini-4-neon",
+    "Template slug": "gpt-6-astra",
+    "Display name": "Gemini 4 Neon",
+    Description: "Gemini route",
+    "Authorization env": "GEMINI_TOKEN",
+    "Upstream base URL": "https://gateway.example/gemini",
+    "Upstream model": "gemini-4-neon",
+    "Maximum output tokens": "65536",
+    Thinking: "level",
+  })) {
+    fireEvent.change(screen.getByLabelText(label), { target: { value } });
+  }
+  fireEvent.click(screen.getByRole("button", { name: "Add route" }));
+  await waitFor(() => expect(putModelRoutes).toHaveBeenCalled());
+  expect(vi.mocked(putModelRoutes).mock.calls[0]![0].routes[0]).toMatchObject({
+    api: "gemini",
+    transport: "http",
+    gemini: { thinking: "level", max_tokens: 65536 },
+    upstream_model: "gemini-4-neon",
+  });
+});

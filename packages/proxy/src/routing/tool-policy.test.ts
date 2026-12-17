@@ -64,7 +64,7 @@ describe("applyRouteToolPolicy", () => {
     ).toEqual({ tool_search: "translate" });
   });
 
-  it("allows a hosted web search broker only on Anthropic routes", () => {
+  it("allows a hosted web search broker on Anthropic and Gemini routes", () => {
     const config = {
       ...base,
       api: "anthropic-messages" as const,
@@ -74,8 +74,13 @@ describe("applyRouteToolPolicy", () => {
     const route = modelRouteFromConfig(parseModelRouteSet([config]).routes[0]!);
     expect(route.searchBrokerRoute).toBe("search-route");
     expect(route.toolPolicy.web_search).toBe("broker");
+    const geminiRoute = modelRouteFromConfig(
+      parseModelRouteSet([{ ...config, api: "gemini" as const }]).routes[0]!,
+    );
+    expect(geminiRoute.searchBrokerRoute).toBe("search-route");
+    expect(geminiRoute.toolPolicy.web_search).toBe("broker");
     expect(() => parseModelRouteSet([{ ...config, api: "responses" }])).toThrow(
-      "search_broker requires an Anthropic route",
+      "search_broker requires an Anthropic or Gemini route",
     );
     expect(() => parseModelRouteSet([{ ...base, tool_policy: { web_search: "broker" } }])).toThrow(
       "not implemented",

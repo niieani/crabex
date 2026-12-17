@@ -6,6 +6,7 @@ type JsonObject = Record<string, unknown>;
 const record = (value: unknown): value is JsonObject =>
   value !== null && typeof value === "object" && !Array.isArray(value);
 const anthropicState = (value: unknown) => typeof value === "string" && value.startsWith("acta1:");
+const geminiState = (value: unknown) => typeof value === "string" && value.startsWith("gema1:");
 const newTask = (item: unknown): item is JsonObject =>
   record(item) &&
   item.type === "agent_message" &&
@@ -39,6 +40,12 @@ export function routedReasoningFamily(
     hash.update(anthropicKey);
     return `anthropic:${hash.digest("hex")}`;
   }
+  if (route.api === "gemini") {
+    // Include the GeminiEnvelope AAD scope; open() also authenticates that scope.
+    hash.update(JSON.stringify([route.model.slug, route.upstream.href, credential]));
+    hash.update(anthropicKey);
+    return `gemini:${hash.digest("hex")}`;
+  }
   const upstream = route.upstream;
   hash.update(
     JSON.stringify([
@@ -55,7 +62,7 @@ export function routedReasoningFamily(
 export function sanitizeMixedProviderHistory(
   payload: JsonObject,
   options: {
-    target: "native" | "responses" | "anthropic";
+    target: "native" | "responses" | "anthropic" | "gemini";
     targetFamily?: string;
     sourceFamily?: string;
   },
@@ -75,7 +82,8 @@ export function sanitizeMixedProviderHistory(
     if (!record(item) || (item.type !== "reasoning" && item.type !== "compaction")) return true;
     const foreignForkItem = crossFamilyFork && index < taskIndex;
     const foreignEnvelope =
-      options.target !== "anthropic" && anthropicState(item.encrypted_content);
+      (options.target !== "anthropic" && anthropicState(item.encrypted_content)) ||
+      (options.target !== "gemini" && geminiState(item.encrypted_content));
     if (!foreignForkItem && !foreignEnvelope) return true;
     if (item.type === "compaction")
       throw new ForeignHistoryError(

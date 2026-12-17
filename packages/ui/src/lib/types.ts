@@ -254,7 +254,7 @@ export type ToolAction = "pass" | "translate" | "broker" | "omit" | "reject";
 export type ToolPolicy = Record<ToolPolicyKey, ToolAction>;
 
 export interface ModelRouteConfig {
-  api?: "responses" | "anthropic-messages";
+  api?: "responses" | "anthropic-messages" | "gemini";
   handoff_class?: "native-encrypted" | "plaintext";
   agent_guidance?: string;
   effective_handoff_class?: "native-encrypted" | "plaintext";
@@ -268,6 +268,14 @@ export interface ModelRouteConfig {
     auth?: "bearer" | "api-key";
     cache_prompt?: boolean;
     beta?: string[];
+  };
+  gemini?: {
+    max_tokens?: number;
+    thinking?: "level" | "budget" | "disabled";
+    thinking_required?: boolean;
+    include_thoughts?: boolean;
+    budget_tokens?: number;
+    auth?: "bearer" | "api-key";
   };
   search_broker?: { route: string };
   authorization_env: string;

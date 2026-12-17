@@ -144,7 +144,13 @@ export function transformModels(
       model.model_messages = { ...messages, instructions_template: instructions };
       model.base_instructions = instructions;
     }
-    if (route.api === "anthropic-messages") {
+    if (route.api === "anthropic-messages" || route.api === "gemini") {
+      const isGemini = route.api === "gemini";
+      const thinking = isGemini ? route.gemini?.thinking : route.anthropic?.thinking;
+      const thinkingRequired = isGemini
+        ? route.gemini?.thinking_required
+        : route.anthropic?.thinking_required;
+      const defaultContextWindow = isGemini ? 1000000 : 200000;
       model.use_responses_lite = false;
       model.tool_mode = route.model.overrides.tool_mode ?? null;
       model.supports_reasoning_summary_parameter = false;
@@ -156,22 +162,22 @@ export function transformModels(
       model.service_tiers = [];
       model.available_access_programs = { cyber: [] };
       model.availability_nux = null;
-      model.max_context_window = route.model.overrides.context_window ?? 200000;
-      model.context_window = route.model.overrides.context_window ?? 200000;
+      model.max_context_window = route.model.overrides.context_window ?? defaultContextWindow;
+      model.context_window = route.model.overrides.context_window ?? defaultContextWindow;
       model.default_reasoning_level =
         route.model.overrides.default_reasoning_level ??
-        (route.anthropic?.thinking === "disabled" ? "none" : "medium");
+        (thinking === "disabled" ? "none" : "medium");
       const reasoningLevels =
         route.model.overrides.supported_reasoning_levels ??
-        (route.anthropic?.thinking === "disabled"
+        (thinking === "disabled"
           ? ["none"]
           : [
-              ...(route.anthropic?.thinking_required ? [] : ["none"]),
+              ...(thinkingRequired ? [] : ["none"]),
               "low",
               "medium",
               "high",
               "xhigh",
-              "max",
+              ...(isGemini ? [] : ["max"]),
             ]);
       model.supported_reasoning_levels = Array.isArray(reasoningLevels)
         ? reasoningLevels.map((effort: unknown) =>

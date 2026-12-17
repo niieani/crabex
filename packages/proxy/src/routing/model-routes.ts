@@ -61,14 +61,25 @@ export interface AnthropicOptions {
   beta?: string[];
 }
 
+export interface GeminiOptions {
+  /** Includes thinking and visible output; default 65536. */
+  max_tokens?: number;
+  thinking?: "level" | "budget" | "disabled";
+  thinking_required?: boolean;
+  include_thoughts?: boolean;
+  budget_tokens?: number;
+  auth?: "bearer" | "api-key";
+}
+
 export interface ModelRouteConfig {
-  api?: "responses" | "anthropic-messages";
-  /** Agent-message wire contract. Anthropic and adapted Responses routes default to plaintext. */
+  api?: "responses" | "anthropic-messages" | "gemini";
+  /** Agent-message wire contract. Anthropic, Gemini, and adapted Responses routes default to plaintext. */
   handoff_class?: "native-encrypted" | "plaintext";
   /** Optional guidance shown beside this slug in routed_agents. */
   agent_guidance?: string;
   anthropic?: AnthropicOptions;
-  /** OpenAI Responses route used when this Anthropic route brokers hosted web search. */
+  gemini?: GeminiOptions;
+  /** OpenAI Responses route used when this Anthropic or Gemini route brokers hosted web search. */
   search_broker?: { route: string };
   authorization_env: string;
   enabled?: boolean;
@@ -131,10 +142,11 @@ export const DEFAULT_RETRY_BACKOFF_MS = [250, 1000];
 export const DEFAULT_BREAKER = { failures: 3, cooldownMs: 60_000 };
 
 export interface ModelRoute {
-  api?: "responses" | "anthropic-messages";
+  api?: "responses" | "anthropic-messages" | "gemini";
   handoffClass: "native-encrypted" | "plaintext";
   agentGuidance?: string;
   anthropic?: AnthropicOptions;
+  gemini?: GeminiOptions;
   searchBrokerRoute?: string;
   authorizationEnv: string;
   enabled: boolean;
@@ -165,8 +177,12 @@ export function parseModelRouteSet(value: unknown): ModelRouteSetData {
   };
 }
 
+function isTranslatedHttpApi(api: string | undefined): boolean {
+  return api === "anthropic-messages" || api === "gemini";
+}
+
 export function modelRouteFromConfig(config: ModelRouteConfig): ModelRoute {
-  const transport = config.transport ?? (config.api === "anthropic-messages" ? "http" : "ws");
+  const transport = config.transport ?? (isTranslatedHttpApi(config.api) ? "http" : "ws");
   const toolPolicy = effectiveToolPolicy(config);
   requireResponsesTranslationBridge(
     toolPolicy.custom,
@@ -184,7 +200,7 @@ export function modelRouteFromConfig(config: ModelRouteConfig): ModelRoute {
     authorizationEnv: config.authorization_env,
     handoffClass:
       config.handoff_class ??
-      (config.api === "anthropic-messages" ||
+      (isTranslatedHttpApi(config.api) ||
       config.bridge_response_state === "stored" ||
       toolPolicy.custom === "translate"
         ? "plaintext"
@@ -192,6 +208,7 @@ export function modelRouteFromConfig(config: ModelRouteConfig): ModelRoute {
     ...(config.agent_guidance === undefined ? {} : { agentGuidance: config.agent_guidance }),
     ...(config.api === undefined ? {} : { api: config.api }),
     ...(config.anthropic === undefined ? {} : { anthropic: config.anthropic }),
+    ...(config.gemini === undefined ? {} : { gemini: config.gemini }),
     ...(config.search_broker === undefined
       ? {}
       : { searchBrokerRoute: config.search_broker.route }),
@@ -246,9 +263,19 @@ export function modelRouteFor(
   return routes.find((route) => route.enabled && route.model.slug === model);
 }
 
-export function responseTargetUrl(route: ModelRoute, search: string): URL {
+export function responseTargetUrl(route: ModelRoute, search: string, upstreamModel?: string): URL {
   const target = new URL(route.upstream);
   const basePath = target.pathname.replace(/\/$/, "");
+  if (route.api === "gemini") {
+    const model =
+      upstreamModel ?? route.targets[0]?.upstreamModel ?? route.upstreamModel ?? route.model.slug;
+    const hasVersion = /\/v1(?:beta)?$/.test(basePath);
+    target.pathname = `${basePath}${hasVersion ? "" : "/v1beta"}/models/${encodeURIComponent(model)}:streamGenerateContent`;
+    const params = new URLSearchParams(search);
+    params.set("alt", "sse");
+    target.search = `?${params.toString()}`;
+    return target;
+  }
   target.pathname =
     route.api === "anthropic-messages"
       ? basePath.endsWith("/v1/messages")
@@ -332,8 +359,13 @@ function routeConfig(value: unknown, source: string): ModelRouteConfig {
     throw new Error(`${source} must be an object`);
   }
   const api = value.api;
-  if (api !== undefined && api !== "responses" && api !== "anthropic-messages") {
-    throw new Error(`${source}.api must be responses or anthropic-messages`);
+  if (
+    api !== undefined &&
+    api !== "responses" &&
+    api !== "anthropic-messages" &&
+    api !== "gemini"
+  ) {
+    throw new Error(`${source}.api must be responses, anthropic-messages, or gemini`);
   }
   if (
     value.handoff_class !== undefined &&
@@ -348,19 +380,25 @@ function routeConfig(value: unknown, source: string): ModelRouteConfig {
     throw new Error(`${source}.agent_guidance must be a string of at most 240 characters`);
   const anthropic =
     value.anthropic === undefined ? undefined : anthropicOptions(value.anthropic, source);
+  const gemini = value.gemini === undefined ? undefined : geminiOptions(value.gemini, source);
   const searchBroker = value.search_broker;
   if (searchBroker !== undefined) {
-    if (api !== "anthropic-messages" || !isRecord(searchBroker))
-      throw new Error(`${source}.search_broker requires an Anthropic route and object`);
+    if (!isTranslatedHttpApi(api) || !isRecord(searchBroker))
+      throw new Error(`${source}.search_broker requires an Anthropic or Gemini route and object`);
     nonEmptyString(searchBroker.route, `${source}.search_broker.route`);
   }
   if (anthropic !== undefined && api !== "anthropic-messages")
     throw new Error(`${source}.anthropic requires anthropic-messages api`);
+  if (gemini !== undefined && api !== "gemini")
+    throw new Error(`${source}.gemini requires gemini api`);
   if (
     api === "anthropic-messages" &&
     (value.transport === "ws" || value.bridge_response_state === "stored")
   ) {
     throw new Error(`${source}: Anthropic requires HTTP transport and replay response state`);
+  }
+  if (api === "gemini" && (value.transport === "ws" || value.bridge_response_state === "stored")) {
+    throw new Error(`${source}: Gemini requires HTTP transport and replay response state`);
   }
   const enabled = value.enabled;
   if (enabled !== undefined && typeof enabled !== "boolean") {
@@ -375,9 +413,11 @@ function routeConfig(value: unknown, source: string): ModelRouteConfig {
   }
   if (value.handoff_class === "native-encrypted" && api === "anthropic-messages")
     throw new Error(`${source}.handoff_class native-encrypted is unavailable for Anthropic`);
+  if (value.handoff_class === "native-encrypted" && api === "gemini")
+    throw new Error(`${source}.handoff_class native-encrypted is unavailable for Gemini`);
   if (
     value.handoff_class === "plaintext" &&
-    (transport ?? (api === "anthropic-messages" ? "http" : "ws")) === "ws"
+    (transport ?? (isTranslatedHttpApi(api) ? "http" : "ws")) === "ws"
   )
     throw new Error(`${source}.handoff_class plaintext requires HTTP upstream transport`);
   const bridgeResponseState = value.bridge_response_state;
@@ -406,13 +446,13 @@ function routeConfig(value: unknown, source: string): ModelRouteConfig {
   );
   requireResponsesTranslationBridge(
     toolConfiguration.tool_policy?.custom,
-    transport ?? (api === "anthropic-messages" ? "http" : "ws"),
+    transport ?? (isTranslatedHttpApi(api) ? "http" : "ws"),
     `${source}.tool_policy.custom`,
     api ?? "responses",
   );
   requireResponsesTranslationBridge(
     toolConfiguration.tool_policy?.tool_search,
-    transport ?? (api === "anthropic-messages" ? "http" : "ws"),
+    transport ?? (isTranslatedHttpApi(api) ? "http" : "ws"),
     `${source}.tool_policy.tool_search`,
     api ?? "responses",
   );
@@ -425,6 +465,7 @@ function routeConfig(value: unknown, source: string): ModelRouteConfig {
     ...(value.handoff_class === undefined ? {} : { handoff_class: value.handoff_class }),
     ...(value.agent_guidance === undefined ? {} : { agent_guidance: value.agent_guidance }),
     ...(anthropic === undefined ? {} : { anthropic }),
+    ...(gemini === undefined ? {} : { gemini }),
     ...(searchBroker === undefined
       ? {}
       : { search_broker: { route: searchBroker.route as string } }),
@@ -453,7 +494,7 @@ function requireResponsesTranslationBridge(
   action: string | undefined,
   transport: "http" | "ws",
   source: string,
-  api: "responses" | "anthropic-messages" = "responses",
+  api: "responses" | "anthropic-messages" | "gemini" = "responses",
 ): void {
   if (api === "responses" && action === "translate" && transport !== "http") {
     throw new Error(`${source} action "translate" requires http transport`);
@@ -669,4 +710,42 @@ function anthropicOptions(value: unknown, source: string): AnthropicOptions {
   )
     throw new Error(`${source}.anthropic.budget_tokens must be less than max_tokens`);
   return value as AnthropicOptions;
+}
+
+function geminiOptions(value: unknown, source: string): GeminiOptions {
+  if (!isRecord(value)) throw new Error(`${source}.gemini must be an object`);
+  const allowed = new Set([
+    "max_tokens",
+    "thinking",
+    "thinking_required",
+    "include_thoughts",
+    "budget_tokens",
+    "auth",
+  ]);
+  for (const key of Object.keys(value))
+    if (!allowed.has(key)) throw new Error(`${source}.gemini.${key} is unknown`);
+  for (const key of ["max_tokens", "budget_tokens"]) {
+    const n = value[key];
+    if (n !== undefined && (typeof n !== "number" || !Number.isSafeInteger(n) || n < 1))
+      throw new Error(`${source}.gemini.${key} is invalid`);
+  }
+  if (
+    value.thinking !== undefined &&
+    (typeof value.thinking !== "string" ||
+      !["level", "budget", "disabled"].includes(value.thinking))
+  )
+    throw new Error(`${source}.gemini.thinking is invalid`);
+  for (const field of ["thinking_required", "include_thoughts"])
+    if (value[field] !== undefined && typeof value[field] !== "boolean")
+      throw new Error(`${source}.gemini.${field} must be boolean`);
+  if (value.thinking_required && value.thinking === "disabled")
+    throw new Error(`${source}.gemini.thinking_required cannot be used with disabled thinking`);
+  if (value.auth !== undefined && value.auth !== "bearer" && value.auth !== "api-key")
+    throw new Error(`${source}.gemini.auth is invalid`);
+  if (
+    typeof value.budget_tokens === "number" &&
+    value.budget_tokens >= Number(value.max_tokens ?? 65536)
+  )
+    throw new Error(`${source}.gemini.budget_tokens must be less than max_tokens`);
+  return value as GeminiOptions;
 }

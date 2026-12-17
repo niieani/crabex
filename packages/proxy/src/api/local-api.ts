@@ -317,7 +317,7 @@ function modelRoutesResponse(
         ...route,
         effective_handoff_class: compiled.handoffClass,
         handoff_class_options:
-          compiled.api === "anthropic-messages"
+          compiled.api === "anthropic-messages" || compiled.api === "gemini"
             ? ["plaintext"]
             : compiled.transport === "ws"
               ? ["native-encrypted"]

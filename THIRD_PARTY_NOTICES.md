@@ -1,9 +1,13 @@
 # Third-party notices
 
-The shared tool codec's custom-tool wrapping and the Anthropic adapter's reasoning/compaction replay design are informed by
+The shared tool codec's custom-tool wrapping, the Anthropic adapter's
+reasoning/compaction replay design, and the Gemini adapter's wire-shape,
+truncation, and thought-signature replay design are informed by
 [opencodex](https://github.com/lidge-jun/opencodex), commit
 4cb43cb0a8c6b60318cf0d63ffa8e57fd18407b2 (src/responses/parser-tools.ts,
-src/responses/reasoning-envelope.ts, src/bridge/sse.ts and src/adapters/anthropic.ts).
+src/responses/reasoning-envelope.ts, src/bridge/sse.ts,
+src/adapters/anthropic.ts, src/adapters/google.ts,
+src/adapters/google-truncation.ts, and src/adapters/google-tool-schema.ts).
 The implementation here uses authenticated encryption and independent stream state.
 
 MIT License

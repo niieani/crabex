@@ -65,7 +65,7 @@ export function brokerRouteEligibility(
       code: "disabled",
       reason: `Search broker route "${slug}" is disabled.`,
     };
-  if (route.api === "anthropic-messages")
+  if (route.api === "anthropic-messages" || route.api === "gemini")
     return {
       eligible: false,
       code: "api",
