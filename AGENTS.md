@@ -37,7 +37,7 @@ release. Add a tool name to select part of the graph. For example, run
 
 ## Local infrastructure
 
-Keep machine-specific route configuration, private upstream URLs, internal hostnames, and their related notes or examples in the gitignored `.crabex/` directory alongside local configuration. Use reserved example domains in tracked tests and documentation. Before committing or pushing, check staged files for private infrastructure details; if one entered Git history, remove it from the affected history before publishing.
+Keep machine-specific route configuration, private upstream URLs, internal hostnames, and their related notes or examples in the gitignored `.crabex/` directory alongside local configuration. Use reserved example domains in tracked tests and documentation. Keep all UI labels, telemetry categories, schemas, and docs in Crabex vendor-neutral (for example, `Native`, `Routed Flex`, `Routed Standard`); never hardcode company, employer, or internal gateway names in tracked Crabex files. Before committing or pushing, check staged files for private infrastructure details; if one entered Git history, remove it from the affected history before publishing.
 
 ## Live OAuth test
 

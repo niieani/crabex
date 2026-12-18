@@ -20,6 +20,21 @@ interface AggregatedModelUsage {
   reasoningTokens: number;
   totalTokens: number;
   costUsd: number | null;
+  savingsUsd: number | null;
+  timedResponses: number;
+  totalTtftMs: number;
+  totalStreamMs: number;
+  timedOutputTokens: number;
+  ttftSamplesMs: number[];
+  tpsSamples: number[];
+}
+
+interface TierPerformance {
+  timedResponses: number;
+  avgTtftMs: number | null;
+  p90TtftMs: number | null;
+  avgTps: number | null;
+  p10Tps: number | null;
 }
 
 const TIER_META: Record<UsageTier, { label: string; colorClass: string; badgeClass: string }> = {
@@ -81,6 +96,13 @@ export function UsagePage() {
           reasoningTokens: 0,
           totalTokens: 0,
           costUsd: null,
+          savingsUsd: null,
+          timedResponses: 0,
+          totalTtftMs: 0,
+          totalStreamMs: 0,
+          timedOutputTokens: 0,
+          ttftSamplesMs: [],
+          tpsSamples: [],
         };
         existing.responses += entry.responses;
         existing.inputTokens += entry.inputTokens;
@@ -88,6 +110,12 @@ export function UsagePage() {
         existing.outputTokens += entry.outputTokens;
         existing.reasoningTokens += entry.reasoningTokens;
         existing.totalTokens += entry.inputTokens + entry.outputTokens;
+        existing.timedResponses += entry.timedResponses ?? 0;
+        existing.totalTtftMs += entry.totalTtftMs ?? 0;
+        existing.totalStreamMs += entry.totalStreamMs ?? 0;
+        existing.timedOutputTokens += entry.timedOutputTokens ?? 0;
+        if (Array.isArray(entry.ttftSamplesMs)) existing.ttftSamplesMs.push(...entry.ttftSamplesMs);
+        if (Array.isArray(entry.tpsSamples)) existing.tpsSamples.push(...entry.tpsSamples);
         byModel.set(key, existing);
       }
     }
@@ -98,21 +126,68 @@ export function UsagePage() {
       flex: { responses: 0, tokens: 0, costUsd: 0 },
       standard: { responses: 0, tokens: 0, costUsd: 0 },
     };
+    const tierPerfAccum: Record<
+      UsageTier,
+      {
+        timedResponses: number;
+        totalTtftMs: number;
+        totalStreamMs: number;
+        timedOutputTokens: number;
+        ttftSamplesMs: number[];
+        tpsSamples: number[];
+      }
+    > = {
+      native: {
+        timedResponses: 0,
+        totalTtftMs: 0,
+        totalStreamMs: 0,
+        timedOutputTokens: 0,
+        ttftSamplesMs: [],
+        tpsSamples: [],
+      },
+      flex: {
+        timedResponses: 0,
+        totalTtftMs: 0,
+        totalStreamMs: 0,
+        timedOutputTokens: 0,
+        ttftSamplesMs: [],
+        tpsSamples: [],
+      },
+      standard: {
+        timedResponses: 0,
+        totalTtftMs: 0,
+        totalStreamMs: 0,
+        timedOutputTokens: 0,
+        ttftSamplesMs: [],
+        tpsSamples: [],
+      },
+    };
 
     let totalResponses = 0;
     let totalInput = 0;
     let totalCached = 0;
     let totalOutput = 0;
     let totalCostUsd = 0;
-    let pricedEntries = 0;
+    let totalSavingsUsd = 0;
+    let pricedRouted = 0;
+    let pricedNative = 0;
 
     for (const item of byModel.values()) {
-      const pricing = lookupPricing(pricingIndex, item.model, item.routeSlug);
-      if (item.tier !== "native" && pricing !== undefined) {
-        item.costUsd = computeCostUsd(item, pricing);
-        totalCostUsd += item.costUsd;
-        tierTotals[item.tier].costUsd += item.costUsd;
-        pricedEntries++;
+      if (item.tier === "native") {
+        const standardPricing = lookupStandardPricing(pricingIndex, item.model);
+        if (standardPricing !== undefined) {
+          item.savingsUsd = computeCostUsd(item, standardPricing);
+          totalSavingsUsd += item.savingsUsd;
+          pricedNative++;
+        }
+      } else {
+        const pricing = lookupPricing(pricingIndex, item.model, item.routeSlug);
+        if (pricing !== undefined) {
+          item.costUsd = computeCostUsd(item, pricing);
+          totalCostUsd += item.costUsd;
+          tierTotals[item.tier].costUsd += item.costUsd;
+          pricedRouted++;
+        }
       }
       totalResponses += item.responses;
       totalInput += item.inputTokens;
@@ -120,19 +195,41 @@ export function UsagePage() {
       totalOutput += item.outputTokens;
       tierTotals[item.tier].responses += item.responses;
       tierTotals[item.tier].tokens += item.totalTokens;
+
+      const perf = tierPerfAccum[item.tier];
+      perf.timedResponses += item.timedResponses;
+      perf.totalTtftMs += item.totalTtftMs;
+      perf.totalStreamMs += item.totalStreamMs;
+      perf.timedOutputTokens += item.timedOutputTokens;
+      perf.ttftSamplesMs.push(...item.ttftSamplesMs);
+      perf.tpsSamples.push(...item.tpsSamples);
+
       models.push(item);
     }
 
     models.sort((a, b) => metricValue(b, metric) - metricValue(a, metric));
 
+    const tierPerf: Record<UsageTier, TierPerformance> = {
+      native: summarizePerf(tierPerfAccum.native),
+      standard: summarizePerf(tierPerfAccum.standard),
+      flex: summarizePerf(tierPerfAccum.flex),
+    };
+    const timedModels = models
+      .filter((m) => m.timedResponses > 0)
+      .sort((a, b) => b.timedResponses - a.timedResponses);
+
     return {
       models,
+      timedModels,
       tierTotals,
+      tierPerf,
       totalResponses,
       totalTokens: totalInput + totalOutput,
       cacheHitRate: totalInput > 0 ? Math.round((totalCached / totalInput) * 100) : null,
       totalCostUsd,
-      hasPricing: pricedEntries > 0,
+      totalSavingsUsd,
+      hasPricing: pricedRouted > 0,
+      hasSavings: pricedNative > 0,
     };
   }, [usageQuery.data?.days, range, metric, pricingIndex]);
 
@@ -157,10 +254,10 @@ export function UsagePage() {
         <div className="flex flex-wrap items-end justify-between gap-4">
           <div>
             <p className="section-label">Telemetry</p>
-            <h1 className="mt-2 text-2xl font-semibold tracking-tight">Usage &amp; cost</h1>
+            <h1 className="mt-2 text-2xl font-semibold tracking-tight">Usage &amp; performance</h1>
             <p className="mt-2 max-w-xl text-sm leading-6 text-muted">
-              Persisted daily usage across Native, Routed Flex, and Routed Standard tiers, with
-              retroactive cost estimates from route pricing metadata.
+              Persisted daily usage across Native, Routed Standard, and Routed Flex tiers, with
+              retroactive cost &amp; savings estimates and live streaming speed metrics.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -214,7 +311,7 @@ export function UsagePage() {
           </p>
         ) : null}
 
-        <div className="mt-6 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="mt-6 grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
           <StatCard label="Responses" value={summary.totalResponses.toLocaleString()} />
           <StatCard label="Total tokens" value={formatTokens(summary.totalTokens)} />
           <StatCard
@@ -224,7 +321,12 @@ export function UsagePage() {
           <StatCard
             label="Est. routed cost"
             value={summary.hasPricing ? formatUsd(summary.totalCostUsd) : "—"}
-            hint="Native requests excluded"
+            hint="Routed Flex + Standard"
+          />
+          <StatCard
+            label="Est. native savings"
+            value={summary.hasSavings ? formatUsd(summary.totalSavingsUsd) : "—"}
+            hint="vs. standard API rates"
           />
         </div>
 
@@ -233,7 +335,7 @@ export function UsagePage() {
             <div>
               <p className="section-label">Tier split</p>
               <h2 className="mt-1 text-sm font-semibold">
-                Native vs. Routed Flex vs. Routed Standard
+                Native vs. Routed Standard vs. Routed Flex
               </h2>
             </div>
             <span className="text-xs text-muted">100% stacked by {metric}</span>
@@ -244,7 +346,7 @@ export function UsagePage() {
           ) : (
             <>
               <div className="mt-4 flex h-4 w-full overflow-hidden rounded-full bg-canvas">
-                {(["native", "flex", "standard"] as const).map((tier) => {
+                {(["native", "standard", "flex"] as const).map((tier) => {
                   const value =
                     metric === "cost"
                       ? summary.tierTotals[tier].costUsd
@@ -264,7 +366,7 @@ export function UsagePage() {
                 })}
               </div>
               <div className="mt-4 grid gap-3 sm:grid-cols-3">
-                {(["native", "flex", "standard"] as const).map((tier) => {
+                {(["native", "standard", "flex"] as const).map((tier) => {
                   const bucket = summary.tierTotals[tier];
                   const value =
                     metric === "cost"
@@ -295,6 +397,112 @@ export function UsagePage() {
                 })}
               </div>
             </>
+          )}
+        </section>
+
+        <section className="mt-6 rounded-xl border border-line bg-panel p-5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <p className="section-label">Performance</p>
+              <h2 className="mt-1 text-sm font-semibold">
+                Streaming speed — Latency (TTFT) &amp; Throughput (tok/s)
+              </h2>
+            </div>
+            <span className="text-xs text-muted">Measured on streaming responses</span>
+          </div>
+
+          <div className="mt-4 grid gap-3 sm:grid-cols-3">
+            {(["native", "standard", "flex"] as const).map((tier) => {
+              const perf = summary.tierPerf[tier];
+              return (
+                <div key={tier} className="rounded-lg border border-line/70 bg-canvas/50 p-3.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-2 text-xs font-semibold">
+                      <span className={`h-2.5 w-2.5 rounded-full ${TIER_META[tier].colorClass}`} />
+                      {TIER_META[tier].label}
+                    </span>
+                    <span className="font-mono text-[10px] text-muted">
+                      {perf.timedResponses} sample{perf.timedResponses === 1 ? "" : "s"}
+                    </span>
+                  </div>
+                  <div className="mt-3 grid grid-cols-2 gap-2 font-mono text-xs">
+                    <div>
+                      <p className="text-[10px] text-muted">TTFT avg / p90</p>
+                      <p className="mt-0.5 font-semibold text-content">
+                        {perf.avgTtftMs === null ? "—" : formatLatency(perf.avgTtftMs)}
+                        <span className="text-muted">
+                          {" / "}
+                          {perf.p90TtftMs === null ? "—" : formatLatency(perf.p90TtftMs)}
+                        </span>
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-[10px] text-muted">Speed avg / p10</p>
+                      <p className="mt-0.5 font-semibold text-content">
+                        {perf.avgTps === null ? "—" : `${perf.avgTps.toFixed(1)}`}
+                        <span className="text-muted">
+                          {" / "}
+                          {perf.p10Tps === null ? "—" : `${perf.p10Tps.toFixed(1)}`} tok/s
+                        </span>
+                      </p>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          {summary.timedModels.length === 0 ? (
+            <p className="mt-4 text-xs text-muted">
+              No timed streaming responses recorded yet in this range. Speed metrics populate
+              automatically on new requests.
+            </p>
+          ) : (
+            <div className="mt-4 overflow-x-auto">
+              <table className="w-full text-left font-mono text-[11px]">
+                <thead>
+                  <tr className="border-b border-line/70 text-[10px] text-muted">
+                    <th className="py-2 pr-3 font-medium">Model</th>
+                    <th className="py-2 pr-3 font-medium">Tier</th>
+                    <th className="py-2 pr-3 text-right font-medium">Samples</th>
+                    <th className="py-2 pr-3 text-right font-medium">TTFT avg</th>
+                    <th className="py-2 pr-3 text-right font-medium">TTFT p90</th>
+                    <th className="py-2 pr-3 text-right font-medium">Avg tok/s</th>
+                    <th className="py-2 text-right font-medium">p10 tok/s</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-line/40">
+                  {summary.timedModels.map((item) => {
+                    const perf = summarizePerf(item);
+                    return (
+                      <tr key={item.key}>
+                        <td className="py-2 pr-3 font-semibold text-content">{item.model}</td>
+                        <td className="py-2 pr-3">
+                          <span
+                            className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${TIER_META[item.tier].badgeClass}`}
+                          >
+                            {TIER_META[item.tier].label}
+                          </span>
+                        </td>
+                        <td className="py-2 pr-3 text-right text-muted">{item.timedResponses}</td>
+                        <td className="py-2 pr-3 text-right text-content">
+                          {perf.avgTtftMs === null ? "—" : formatLatency(perf.avgTtftMs)}
+                        </td>
+                        <td className="py-2 pr-3 text-right text-muted">
+                          {perf.p90TtftMs === null ? "—" : formatLatency(perf.p90TtftMs)}
+                        </td>
+                        <td className="py-2 pr-3 text-right font-semibold text-content">
+                          {perf.avgTps === null ? "—" : `${perf.avgTps.toFixed(1)} tok/s`}
+                        </td>
+                        <td className="py-2 text-right text-muted">
+                          {perf.p10Tps === null ? "—" : `${perf.p10Tps.toFixed(1)} tok/s`}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
           )}
         </section>
 
@@ -341,6 +549,11 @@ export function UsagePage() {
                             {formatUsd(item.costUsd)}
                           </span>
                         )}
+                        {item.savingsUsd === null ? null : (
+                          <span className="font-semibold text-accent">
+                            saved ~{formatUsd(item.savingsUsd)}
+                          </span>
+                        )}
                       </div>
                     </div>
                     <div className="h-2 w-full overflow-hidden rounded-full bg-canvas">
@@ -377,7 +590,7 @@ function classifyUsageTier(entry: ModelUsageEntry): UsageTier {
 
 function metricValue(item: AggregatedModelUsage, metric: MetricKey): number {
   if (metric === "tokens") return item.totalTokens;
-  if (metric === "cost") return item.costUsd ?? 0;
+  if (metric === "cost") return item.costUsd ?? item.savingsUsd ?? 0;
   return item.responses;
 }
 
@@ -388,34 +601,57 @@ function cutoffDayFor(range: RangeKey): string | undefined {
   return date.toISOString().slice(0, 10);
 }
 
-function buildPricingIndex(routes: readonly ModelRouteConfig[]): Map<string, RoutePricingConfig> {
-  const index = new Map<string, RoutePricingConfig>();
+interface PricingIndex {
+  byKey: Map<string, RoutePricingConfig>;
+  standardBySlug: Map<string, RoutePricingConfig>;
+}
+
+function buildPricingIndex(routes: readonly ModelRouteConfig[]): PricingIndex {
+  const byKey = new Map<string, RoutePricingConfig>();
+  const standardBySlug = new Map<string, RoutePricingConfig>();
   for (const route of routes) {
     if (route.pricing) {
-      index.set(route.model.slug, route.pricing);
-      if (route.upstream_model) index.set(route.upstream_model, route.pricing);
+      byKey.set(route.model.slug, route.pricing);
+      if (route.upstream_model) byKey.set(route.upstream_model, route.pricing);
+      if (!route.model.slug.endsWith("-flex") && !(route.upstream_model ?? "").endsWith("-flex")) {
+        standardBySlug.set(route.model.slug, route.pricing);
+        if (route.upstream_model) {
+          standardBySlug.set(stripProvider(route.upstream_model), route.pricing);
+        }
+      }
     }
     for (const target of route.targets ?? []) {
-      if (!target.pricing) continue;
-      if (target.upstream_model) {
-        index.set(target.upstream_model, target.pricing);
-        index.set(`${route.model.slug}:${target.upstream_model}`, target.pricing);
+      if (!target.pricing || !target.upstream_model) continue;
+      byKey.set(target.upstream_model, target.pricing);
+      byKey.set(`${route.model.slug}:${target.upstream_model}`, target.pricing);
+      if (!target.upstream_model.endsWith("-flex")) {
+        standardBySlug.set(route.model.slug, target.pricing);
+        standardBySlug.set(stripProvider(target.upstream_model), target.pricing);
       }
     }
   }
-  return index;
+  return { byKey, standardBySlug };
+}
+
+function stripProvider(model: string): string {
+  const dot = model.indexOf(".");
+  return dot >= 0 ? model.slice(dot + 1) : model;
 }
 
 function lookupPricing(
-  index: ReadonlyMap<string, RoutePricingConfig>,
+  index: PricingIndex,
   model: string,
   routeSlug?: string,
 ): RoutePricingConfig | undefined {
   if (routeSlug) {
-    const exact = index.get(`${routeSlug}:${model}`);
+    const exact = index.byKey.get(`${routeSlug}:${model}`);
     if (exact) return exact;
   }
-  return index.get(model) ?? (routeSlug ? index.get(routeSlug) : undefined);
+  return index.byKey.get(model) ?? (routeSlug ? index.byKey.get(routeSlug) : undefined);
+}
+
+function lookupStandardPricing(index: PricingIndex, model: string): RoutePricingConfig | undefined {
+  return index.standardBySlug.get(model) ?? index.standardBySlug.get(stripProvider(model));
 }
 
 function computeCostUsd(item: AggregatedModelUsage, pricing: RoutePricingConfig): number {
@@ -429,6 +665,47 @@ function computeCostUsd(item: AggregatedModelUsage, pricing: RoutePricingConfig)
       item.outputTokens * outputRate) /
     1_000_000
   );
+}
+
+function summarizePerf(data: {
+  timedResponses: number;
+  totalTtftMs: number;
+  totalStreamMs: number;
+  timedOutputTokens: number;
+  ttftSamplesMs: number[];
+  tpsSamples: number[];
+}): TierPerformance {
+  if (data.timedResponses === 0) {
+    return {
+      timedResponses: 0,
+      avgTtftMs: null,
+      p90TtftMs: null,
+      avgTps: null,
+      p10Tps: null,
+    };
+  }
+  return {
+    timedResponses: data.timedResponses,
+    avgTtftMs: data.totalTtftMs / data.timedResponses,
+    p90TtftMs: percentile(data.ttftSamplesMs, 0.9),
+    avgTps:
+      data.totalStreamMs >= 50 && data.timedOutputTokens > 0
+        ? data.timedOutputTokens / (data.totalStreamMs / 1000)
+        : null,
+    p10Tps: percentile(data.tpsSamples, 0.1),
+  };
+}
+
+function percentile(values: readonly number[], p: number): number | null {
+  if (values.length === 0) return null;
+  const sorted = [...values].sort((a, b) => a - b);
+  const idx = Math.min(sorted.length - 1, Math.max(0, Math.floor((sorted.length - 1) * p)));
+  return sorted[idx] ?? null;
+}
+
+function formatLatency(ms: number): string {
+  if (ms >= 1000) return `${(ms / 1000).toFixed(2)}s`;
+  return `${Math.round(ms)} ms`;
 }
 
 function formatTokens(value: number): string {

@@ -408,6 +408,12 @@ export interface ModelUsageEntry {
   cachedTokens: number;
   outputTokens: number;
   reasoningTokens: number;
+  timedResponses?: number;
+  totalTtftMs?: number;
+  totalStreamMs?: number;
+  timedOutputTokens?: number;
+  ttftSamplesMs?: number[];
+  tpsSamples?: number[];
 }
 
 export interface UsageLedgerResponse {

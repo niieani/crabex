@@ -360,6 +360,24 @@ describe("stats store", () => {
     const corrupt = await StatsStore.open(path);
     expect(corrupt.routingTelemetry()).toEqual([]);
   });
+
+  it("records streaming TTFT and throughput timing samples in the usage ledger", async () => {
+    const store = await StatsStore.open(await temporaryPath());
+    store.recordUsage(
+      undefined,
+      { inputTokens: 1000, cachedTokens: 500, outputTokens: 120, reasoningTokens: 20 },
+      "2026-12-18T10:00:00.000Z",
+      "gpt-6.2-sol",
+      { ttftMs: 420, streamMs: 2000 },
+    );
+    const entry = store.usageLedger()["2026-12-18"]?.["gpt-6.2-sol"];
+    expect(entry?.timedResponses).toBe(1);
+    expect(entry?.totalTtftMs).toBe(420);
+    expect(entry?.totalStreamMs).toBe(2000);
+    expect(entry?.timedOutputTokens).toBe(120);
+    expect(entry?.ttftSamplesMs).toEqual([420]);
+    expect(entry?.tpsSamples).toEqual([60]);
+  });
 });
 
 async function temporaryPath(): Promise<string> {

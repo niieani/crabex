@@ -217,6 +217,8 @@ interface SocketData {
   upstreamOrigin?: CaptureUpstreamOrigin;
   liveRequests: LiveRequestStore;
   activeRequestId?: string;
+  turnStartedAt?: number;
+  turnFirstTokenAt?: number;
   continuationSession?: string;
   agentHeaders: Headers;
   storedResponses: StoredResponseRegistry;
@@ -560,6 +562,8 @@ export async function startReverseProxy(options: ReverseProxyOptions): Promise<R
                   ? {}
                   : { targetModel: route.upstreamModel ?? route.model.slug }),
               });
+              data.turnStartedAt = performance.now();
+              data.turnFirstTokenAt = undefined;
               data.liveRequests.update(data.activeRequestId, { state: "connecting" });
               const policyRoute = data.connectedRoute ?? route;
               if (policyRoute !== undefined) {
@@ -1572,6 +1576,7 @@ function queueUpstreamMessage(data: SocketData, event: MessageEvent): void {
           ? data.nativeRoutedAgents.event(original)
           : original;
       const encoding = typeof original === "string" ? "utf8" : "base64";
+      const timing = typeof message === "string" ? trackStreamTiming(data, message) : undefined;
       await data.recorder.record("websocket", "upstream_to_client", original, encoding, {
         ...(message === original || typeof message !== "string"
           ? {}
@@ -1579,6 +1584,7 @@ function queueUpstreamMessage(data: SocketData, event: MessageEvent): void {
         harness: data.harness,
         project: data.project,
         ...(data.lastRouting === undefined ? {} : { usageFor: data.lastRouting }),
+        ...(timing === undefined ? {} : { timing }),
         ...(data.upstreamOrigin === undefined ? {} : { origin: data.upstreamOrigin }),
       });
       const client = data.client;
@@ -1660,6 +1666,8 @@ async function runBridgedCreate(
     targetModel: route.targets[0]?.upstreamModel ?? route.model.slug,
   });
   data.activeRequestId = liveRequestId;
+  data.turnStartedAt = performance.now();
+  data.turnFirstTokenAt = undefined;
   const routingBase: CaptureRouting = {
     action: "routed",
     routeSlugs: [route.model.slug],
@@ -1928,10 +1936,12 @@ function queueBridgedMessage(
 ): Promise<void> {
   data.upstreamToClient = data.upstreamToClient
     .then(async () => {
+      const timing = trackStreamTiming(data, message);
       await data.recorder.record("websocket", "upstream_to_client", message, "utf8", {
         harness: data.harness,
         project: data.project,
         ...(data.lastRouting === undefined ? {} : { usageFor: data.lastRouting }),
+        ...(timing === undefined ? {} : { timing }),
         origin,
       });
       const client = data.client;
@@ -2148,6 +2158,43 @@ function closeClient(socket: Bun.ServerWebSocket<SocketData>, code: number, reas
   else socket.close(valid, reason);
 }
 
+const FIRST_TOKEN_EVENTS = new Set([
+  "response.output_text.delta",
+  "response.reasoning_summary_text.delta",
+  "response.reasoning_text.delta",
+  "response.function_call_arguments.delta",
+  "response.output_item.added",
+]);
+
+function trackStreamTiming(
+  data: SocketData,
+  message: string,
+): { ttftMs: number; streamMs: number } | undefined {
+  if (data.turnStartedAt === undefined) return undefined;
+  try {
+    const event = JSON.parse(message) as { type?: unknown };
+    if (typeof event.type !== "string") return undefined;
+    const now = performance.now();
+    if (data.turnFirstTokenAt === undefined && FIRST_TOKEN_EVENTS.has(event.type)) {
+      data.turnFirstTokenAt = now;
+      return undefined;
+    }
+    if (event.type === "response.completed") {
+      const startedAt = data.turnStartedAt;
+      const firstAt = data.turnFirstTokenAt ?? now;
+      data.turnStartedAt = undefined;
+      data.turnFirstTokenAt = undefined;
+      return {
+        ttftMs: Math.max(0, Math.round(firstAt - startedAt)),
+        streamMs: Math.max(0, Math.round(now - firstAt)),
+      };
+    }
+  } catch {
+    // Non-JSON frames are ignored.
+  }
+  return undefined;
+}
+
 /** Observe each complete SSE event before its bytes reach the HTTP client. */
 function tapRoutedUsage(
   body: ReadableStream<Uint8Array>,
@@ -2157,6 +2204,8 @@ function tapRoutedUsage(
 ): ReadableStream<Uint8Array> {
   const reader = body.getReader();
   const scanner = new SseEventScanner();
+  const startedAt = performance.now();
+  let firstTokenAt: number | undefined;
   const observe = (eventData: string) => {
     try {
       onEvent?.(eventData);
@@ -2164,8 +2213,23 @@ function tapRoutedUsage(
       // Continuation metadata is best-effort.
     }
     try {
+      const now = performance.now();
+      const parsed = JSON.parse(eventData) as { type?: unknown };
+      if (
+        firstTokenAt === undefined &&
+        typeof parsed.type === "string" &&
+        FIRST_TOKEN_EVENTS.has(parsed.type)
+      ) {
+        firstTokenAt = now;
+      }
       const usage = observePayload(eventData, "upstream_to_client").responseSummary?.usage;
-      if (usage !== undefined) recorder.recordUsage(routing, usage);
+      if (usage !== undefined) {
+        const firstAt = firstTokenAt ?? now;
+        recorder.recordUsage(routing, usage, undefined, {
+          ttftMs: Math.max(0, Math.round(firstAt - startedAt)),
+          streamMs: Math.max(0, Math.round(now - firstAt)),
+        });
+      }
     } catch {
       // Usage observation must not interrupt the upstream stream.
     }

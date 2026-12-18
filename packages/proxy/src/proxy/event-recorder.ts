@@ -11,7 +11,7 @@ import type {
 } from "../recording/capture.ts";
 import { CaptureRetention } from "../recording/capture-retention.ts";
 import { observePayload } from "../recording/payload-observation.ts";
-import type { StatsStore } from "../recording/stats-store.ts";
+import type { ResponseTiming, StatsStore } from "../recording/stats-store.ts";
 import type { HarnessIdentity } from "../context/harness.ts";
 import { transformResponseCreate, type ResponseCreatePayload } from "../context/transform.ts";
 import type { Transformation, TransformationExecution } from "../context/transformation.ts";
@@ -37,9 +37,14 @@ export class EventRecorder {
   }
 
   /** Attributes completed-response token usage to a prior routing decision. */
-  recordUsage(routing: CaptureRouting, usage: CaptureUsage, responseModel?: string): void {
+  recordUsage(
+    routing: CaptureRouting,
+    usage: CaptureUsage,
+    responseModel?: string,
+    timing?: ResponseTiming,
+  ): void {
     try {
-      this.#stats?.recordUsage(routing, usage, this.#now().toISOString(), responseModel);
+      this.#stats?.recordUsage(routing, usage, this.#now().toISOString(), responseModel, timing);
     } catch {
       // stats are best-effort
     }
@@ -60,6 +65,7 @@ export class EventRecorder {
       routing?: CaptureRouting;
       /** Attribute `response.completed` usage without re-counting the route. */
       usageFor?: CaptureRouting;
+      timing?: ResponseTiming;
       origin?: CaptureUpstreamOrigin;
     } = {},
   ): Promise<void> {
@@ -126,6 +132,7 @@ export class EventRecorder {
           usage,
           common.timestamp,
           observation.responseSummary?.model,
+          metadata.timing,
         );
       }
     } catch {

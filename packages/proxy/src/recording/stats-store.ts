@@ -73,7 +73,17 @@ export interface RouteTargetTelemetry extends RouteTargetStats {
   cacheHitRate?: number;
 }
 
-/** Token totals for one model on one UTC day. */
+/** Streaming timing metrics for one completed response. */
+export interface ResponseTiming {
+  /** Time from request start to first output/reasoning/tool delta (ms). */
+  ttftMs: number;
+  /** Time from first token to completion (ms). */
+  streamMs: number;
+}
+
+const MAX_TIMING_SAMPLES_PER_ENTRY = 50;
+
+/** Token totals and optional streaming performance stats for one model on one UTC day. */
 export interface ModelUsageEntry {
   /** Model that served the requests: the upstream model for routes, else the response model. */
   model: string;
@@ -83,6 +93,12 @@ export interface ModelUsageEntry {
   cachedTokens: number;
   outputTokens: number;
   reasoningTokens: number;
+  timedResponses?: number;
+  totalTtftMs?: number;
+  totalStreamMs?: number;
+  timedOutputTokens?: number;
+  ttftSamplesMs?: number[];
+  tpsSamples?: number[];
 }
 
 /** Daily usage ledger: `YYYY-MM-DD` (UTC) to entries keyed by route and model. */
@@ -204,6 +220,7 @@ export class StatsStore {
     usage: CaptureUsage,
     timestamp: string,
     responseModel?: string,
+    timing?: ResponseTiming,
   ): void {
     const slug = routing?.action === "routed" ? routing.routeSlugs?.[0] : undefined;
     const servedBy =
@@ -217,6 +234,7 @@ export class StatsStore {
       servedBy === undefined ? undefined : slug,
       usage,
       timestamp,
+      timing,
     );
     this.#scheduleSave();
     if (routing === undefined || slug === undefined || servedBy === undefined) return;
@@ -236,6 +254,7 @@ export class StatsStore {
     routeSlug: string | undefined,
     usage: CaptureUsage,
     timestamp: string,
+    timing?: ResponseTiming,
   ): void {
     const day = timestamp.slice(0, 10);
     const entries = (this.#data.usage[day] ??= {});
@@ -252,8 +271,30 @@ export class StatsStore {
     entry.responses += 1;
     entry.inputTokens += usage.inputTokens;
     entry.cachedTokens += usage.cachedTokens;
-    entry.outputTokens += usage.outputTokens ?? 0;
+    const outputTokens = usage.outputTokens ?? 0;
+    entry.outputTokens += outputTokens;
     entry.reasoningTokens += usage.reasoningTokens ?? 0;
+    if (
+      timing !== undefined &&
+      Number.isFinite(timing.ttftMs) &&
+      timing.ttftMs >= 0 &&
+      Number.isFinite(timing.streamMs) &&
+      timing.streamMs >= 0
+    ) {
+      entry.timedResponses = (entry.timedResponses ?? 0) + 1;
+      entry.totalTtftMs = (entry.totalTtftMs ?? 0) + timing.ttftMs;
+      entry.totalStreamMs = (entry.totalStreamMs ?? 0) + timing.streamMs;
+      entry.timedOutputTokens = (entry.timedOutputTokens ?? 0) + outputTokens;
+      const ttftSamples = (entry.ttftSamplesMs ??= []);
+      ttftSamples.push(Math.round(timing.ttftMs));
+      if (ttftSamples.length > MAX_TIMING_SAMPLES_PER_ENTRY) ttftSamples.shift();
+      if (outputTokens > 0 && timing.streamMs >= 50) {
+        const tps = Math.round((outputTokens / (timing.streamMs / 1000)) * 10) / 10;
+        const tpsSamples = (entry.tpsSamples ??= []);
+        tpsSamples.push(tps);
+        if (tpsSamples.length > MAX_TIMING_SAMPLES_PER_ENTRY) tpsSamples.shift();
+      }
+    }
   }
 
   usageLedger(): UsageLedger {
