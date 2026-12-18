@@ -35,7 +35,12 @@ export async function putProxyConfig(appsAuthRelay: boolean): Promise<ProxyConfi
 }
 
 export async function patchProxyConfig(
-  update: Partial<Pick<ProxyConfigState, "appsAuthRelay" | "search_broker" | "routed_agents">>,
+  update: Partial<
+    Pick<
+      ProxyConfigState,
+      "appsAuthRelay" | "prefer_flex_targets" | "search_broker" | "routed_agents"
+    >
+  >,
 ): Promise<ProxyConfigState> {
   const response = await request(`${API}/proxy-config`, {
     method: "PUT",

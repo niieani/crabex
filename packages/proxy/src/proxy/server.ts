@@ -1020,6 +1020,7 @@ async function proxyHttpRequest(
                     )
                   : undefined,
             breakers,
+            preferFlexTargets: proxyConfigSource?.get().prefer_flex_targets ?? true,
             onEvent:
               liveRequestId === undefined
                 ? undefined
@@ -1811,6 +1812,7 @@ async function runBridgedCreate(
             )
           : undefined,
     breakers: bridge.breakers,
+    preferFlexTargets: data.proxyConfigSource?.get().prefer_flex_targets ?? true,
     onEvent: (event) => updateLiveRequestFromFailover(data.liveRequests, liveRequestId, event),
     requestFor: (target) => ({
       url: responseTargetUrl(route, bridge.search, target.upstreamModel),

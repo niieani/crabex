@@ -568,4 +568,29 @@ describe("fetchWithFailover", () => {
         .preferNative,
     ).toBe(false);
   });
+
+  it("skips -flex targets globally when preferFlexTargets is false", async () => {
+    const seen: string[] = [];
+    const fetchImpl = (async (_url: URL, init?: RequestInit) => {
+      const body = JSON.parse(typeof init?.body === "string" ? init.body : "{}") as {
+        model: string;
+      };
+      seen.push(body.model);
+      return Response.json({ id: "resp_ok" });
+    }) as unknown as typeof fetch;
+
+    const result = await fetchWithFailover({
+      route: astraRoute(),
+      preferFlexTargets: false,
+      fetchImpl,
+      sleep: noSleep,
+      requestFor: (target) => ({
+        url: new URL("https://gateway.test/openai/v1/responses"),
+        init: { method: "POST", body: JSON.stringify({ model: target.upstreamModel }) },
+      }),
+    });
+
+    expect(result.servedBy).toBe("openai.gpt-6-astra");
+    expect(seen).toEqual(["openai.gpt-6-astra"]);
+  });
 });

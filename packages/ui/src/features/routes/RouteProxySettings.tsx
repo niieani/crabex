@@ -54,6 +54,32 @@ export function RouteProxySettings({ routes }: { routes: ModelRouteConfig[] }) {
               {brokerIssue}
             </p>
           ) : null}
+          <div className="mt-4 flex items-center justify-between gap-3 border-t border-line/60 pt-4">
+            <h4 className="text-xs font-semibold">Use Flex targets</h4>
+            <button
+              type="button"
+              role="switch"
+              aria-label="Use Flex targets"
+              aria-checked={state.prefer_flex_targets ?? true}
+              disabled={mutation.isPending}
+              onClick={() =>
+                mutation.mutate({
+                  prefer_flex_targets: !(state.prefer_flex_targets ?? true),
+                })
+              }
+              className={`shrink-0 rounded-full px-3 py-1 text-xs font-semibold disabled:opacity-50 ${
+                (state.prefer_flex_targets ?? true)
+                  ? "bg-accent-dim text-accent"
+                  : "bg-canvas text-muted"
+              }`}
+            >
+              {(state.prefer_flex_targets ?? true) ? "Enabled" : "Disabled"}
+            </button>
+          </div>
+          <p className="mt-2 text-[11px] leading-5 text-muted">
+            Try -flex failover targets first for lower cost. Turn off to skip -flex targets globally
+            and go straight to standard targets.
+          </p>
         </div>
         <div>
           <div className="flex items-center justify-between gap-3">

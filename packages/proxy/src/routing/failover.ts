@@ -374,12 +374,18 @@ function isObjectRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+export function isFlexTarget(target: Pick<RouteTarget, "kind" | "upstreamModel">): boolean {
+  return target.kind !== "native" && target.upstreamModel?.endsWith("-flex") === true;
+}
+
 export interface FetchWithFailoverOptions {
   signal?: AbortSignal;
   route: ModelRoute;
   /** Builds the request init for a target — the model rewrite happens here. */
   requestFor: (target: RouteTarget) => { url: URL; init: RequestInit };
   breakers?: TargetBreakers;
+  /** When false, skips -flex targets if at least one enabled non-flex upstream target exists. */
+  preferFlexTargets?: boolean;
   fetchImpl?: (url: URL, init: RequestInit) => Promise<Response>;
   sleep?: (ms: number) => Promise<void>;
   onEvent?: (event: FailoverEvent) => void;
@@ -436,8 +442,13 @@ export async function fetchWithFailover(
   const attempts: RouteAttempt[] = [];
   let lastFailure: { response: Response } | { error: unknown } | undefined;
 
+  const skipFlex =
+    options.preferFlexTargets === false &&
+    route.targets.some((t) => t.enabled && t.kind !== "native" && !isFlexTarget(t));
+
   for (const [targetIndex, target] of route.targets.entries()) {
     if (!target.enabled || target.kind === "native") continue;
+    if (skipFlex && isFlexTarget(target)) continue;
     options.signal?.throwIfAborted();
     const upstreamModel = target.upstreamModel ?? route.model.slug;
     const key = breakerKey(route, target);

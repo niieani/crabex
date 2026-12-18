@@ -397,6 +397,7 @@ export interface ProxyConfigState {
   appsAuthRelayOverride?: boolean;
   allowAppsAuthRelay: boolean;
   local_policy_override?: boolean;
+  prefer_flex_targets?: boolean;
   search_broker: { route: string };
   routed_agents: {
     enabled: boolean;

@@ -32,6 +32,8 @@ export interface ProxyConfig {
   appsAuthRelay: boolean;
   /** Lets Advanced serve a local managed-policy bundle; only editable in the config file. */
   local_policy_override: boolean;
+  /** When false, skips -flex failover targets globally when a standard target exists. */
+  prefer_flex_targets?: boolean;
   search_broker: { route: string };
   routed_agents: {
     enabled: boolean;
@@ -74,6 +76,7 @@ export function parseProxyConfig(value: unknown): ProxyConfig {
     (config.appsAuthRelay !== undefined && typeof config.appsAuthRelay !== "boolean") ||
     (config.local_policy_override !== undefined &&
       typeof config.local_policy_override !== "boolean") ||
+    (config.prefer_flex_targets !== undefined && typeof config.prefer_flex_targets !== "boolean") ||
     (config.search_broker !== undefined &&
       (typeof config.search_broker !== "object" ||
         config.search_broker === null ||
@@ -113,6 +116,7 @@ export function parseProxyConfig(value: unknown): ProxyConfig {
     shared_login: parseSharedLogin(config.shared_login),
     appsAuthRelay: config.appsAuthRelay ?? true,
     local_policy_override: (config.local_policy_override as boolean | undefined) ?? false,
+    prefer_flex_targets: (config.prefer_flex_targets as boolean | undefined) ?? true,
     search_broker: {
       route: (config.search_broker as { route: string } | undefined)?.route ?? "gpt-6-luna",
     },
@@ -251,6 +255,7 @@ export async function openProxyConfigStore(path: string): Promise<ProxyConfigSto
     version: 1,
     appsAuthRelay: true,
     local_policy_override: false,
+    prefer_flex_targets: true,
     search_broker: { route: "gpt-6-luna" },
     routed_agents: { enabled: false, instructions: "", prefer_native_spawn_models: false },
     shared_login: { ...DEFAULT_SHARED_LOGIN },
@@ -281,6 +286,7 @@ export async function openProxyConfigStore(path: string): Promise<ProxyConfigSto
     async replace(value) {
       const next = parseProxyConfig({
         ...value,
+        prefer_flex_targets: value.prefer_flex_targets ?? config.prefer_flex_targets,
         search_broker: value.search_broker ?? config.search_broker,
         routed_agents: value.routed_agents ?? config.routed_agents,
         shared_login: value.shared_login ?? config.shared_login,

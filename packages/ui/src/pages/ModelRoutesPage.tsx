@@ -233,6 +233,7 @@ export function ModelRoutesPage() {
                 envSet={envQuery.data?.[route.authorization_env]}
                 routes={set.routes}
                 defaultBroker={proxyQuery.data?.search_broker.route ?? "gpt-6-luna"}
+                preferFlexTargets={proxyQuery.data?.prefer_flex_targets ?? true}
                 breakerUntil={breakerUntilFor(route, openBreakers)}
                 openBreakers={openBreakers}
                 upstreamSlugs={new Set(upstreamModels.map((m) => m.slug))}
@@ -473,6 +474,7 @@ function RouteCard({
   envSet,
   routes,
   defaultBroker,
+  preferFlexTargets,
   breakerUntil,
   openBreakers,
   upstreamSlugs,
@@ -493,6 +495,7 @@ function RouteCard({
   envSet?: boolean;
   routes: ModelRouteConfig[];
   defaultBroker: string;
+  preferFlexTargets: boolean;
   breakerUntil?: string;
   openBreakers: Record<string, string>;
   upstreamSlugs: Set<string>;
@@ -508,6 +511,46 @@ function RouteCard({
   onMoveDown: () => void;
 }) {
   const enabled = route.enabled ?? true;
+  const targets = route.targets ?? [];
+  const hasNonFlexUpstream = targets.some(
+    (t) =>
+      (t.enabled ?? true) &&
+      t.kind !== "native" &&
+      !(t.upstream_model ?? route.model.slug).endsWith("-flex"),
+  );
+  const targetStates = targets.map((target) => {
+    const isNative = target.kind === "native";
+    const targetEnabled = target.enabled ?? true;
+    const targetSlug = target.upstream_model ?? route.model.slug;
+    const notAdvertised =
+      isNative &&
+      target.when_advertised === true &&
+      upstreamSlugs.size > 0 &&
+      !upstreamSlugs.has(targetSlug);
+    const flexSkipped =
+      !isNative && !preferFlexTargets && targetSlug.endsWith("-flex") && hasNonFlexUpstream;
+    const breakerKey = isNative ? "native::quota" : `${route.model.slug}::${targetSlug}`;
+    const pausedUntil = openBreakers[breakerKey];
+    const skipReason = !targetEnabled
+      ? "disabled"
+      : notAdvertised
+        ? "not in upstream /models"
+        : flexSkipped
+          ? "global flex off"
+          : pausedUntil
+            ? `paused until ${new Date(pausedUntil).toLocaleTimeString()}`
+            : undefined;
+    return {
+      target,
+      isNative,
+      targetEnabled,
+      targetSlug,
+      breakerKey,
+      pausedUntil,
+      skipReason,
+    };
+  });
+  const activeTargetIndex = targetStates.findIndex((s) => s.skipReason === undefined);
   return (
     <article
       className={`rounded-xl border p-4 ${enabled ? "border-line bg-panel" : "border-line/60 bg-panel/40 opacity-60"}`}
@@ -576,19 +619,17 @@ function RouteCard({
             {route.api === "anthropic-messages" ? <Tag>Anthropic Messages</Tag> : null}
             {route.api === "gemini" ? <Tag>Gemini</Tag> : null}
             {route.upstream_model === undefined ? null : <Tag>as:{route.upstream_model}</Tag>}
-            {(route.targets ?? []).map((target) => {
-              const targetEnabled = target.enabled ?? true;
-              const name =
-                target.kind === "native"
-                  ? (target.label ?? "native")
-                  : (target.upstream_model ?? route.model.slug);
-              return (
-                <Tag key={`${target.kind ?? "upstream"}:${target.upstream_model ?? "default"}`}>
-                  {targetEnabled ? "→" : "×"} {name}
-                  {(target.attempts ?? 1) > 1 ? ` ×${target.attempts}` : ""}
-                </Tag>
-              );
-            })}
+            {targetStates
+              .filter((s) => s.skipReason === undefined)
+              .map(({ target, isNative, targetSlug }) => {
+                const name = isNative ? (target.label ?? "native") : targetSlug;
+                return (
+                  <Tag key={`${target.kind ?? "upstream"}:${targetSlug}`}>
+                    → {name}
+                    {(target.attempts ?? 1) > 1 ? ` ×${target.attempts}` : ""}
+                  </Tag>
+                );
+              })}
             <Tag>
               ${route.authorization_env}
               {envSet === undefined ? "" : envSet ? " set" : " missing"}
@@ -620,107 +661,122 @@ function RouteCard({
               {JSON.stringify(route.model.overrides, null, 2)}
             </pre>
           )}
-          {route.targets !== undefined && route.targets.length > 1 ? (
+          {targets.length > 1 ? (
             <div className="mt-3 rounded-lg border border-line/70 bg-canvas/50 p-3">
               <p className="text-[11px] font-semibold text-content">Failover target order</p>
               <div className="mt-2 space-y-1.5">
-                {route.targets.map((target, tIndex) => {
-                  const isNative = target.kind === "native";
-                  const targetEnabled = target.enabled ?? true;
-                  const targetSlug = target.upstream_model ?? route.model.slug;
-                  const notAdvertised =
-                    isNative &&
-                    target.when_advertised === true &&
-                    upstreamSlugs.size > 0 &&
-                    !upstreamSlugs.has(targetSlug);
-                  const breakerKey = isNative
-                    ? "native::quota"
-                    : `${route.model.slug}::${targetSlug}`;
-                  const pausedUntil = openBreakers[breakerKey];
-                  const moveTarget = (delta: -1 | 1) => {
-                    const next = [...(route.targets ?? [])];
-                    const swap = tIndex + delta;
-                    if (swap < 0 || swap >= next.length) return;
-                    [next[tIndex], next[swap]] = [next[swap]!, next[tIndex]!];
-                    onUpdate({ ...route, targets: next });
-                  };
-                  const toggleTarget = () => {
-                    const next = (route.targets ?? []).map((item, idx) =>
-                      idx === tIndex ? { ...item, enabled: !(item.enabled ?? true) } : item,
-                    );
-                    onUpdate({ ...route, targets: next });
-                  };
-                  return (
-                    <div
-                      key={`${target.kind ?? "upstream"}:${targetSlug}`}
-                      className={`flex flex-wrap items-center justify-between gap-2 rounded-md border px-2.5 py-1.5 text-[11px] ${
-                        targetEnabled
-                          ? "border-line/70 bg-panel"
-                          : "border-line/40 bg-panel/40 opacity-60"
-                      }`}
-                    >
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-mono text-[10px] text-muted">{tIndex + 1}.</span>
-                        <span className="font-medium text-content">
-                          {target.label ?? (isNative ? "Native (Enterprise / OAuth)" : targetSlug)}
-                        </span>
-                        {!isNative && target.label ? (
-                          <span className="font-mono text-[10px] text-muted">{targetSlug}</span>
-                        ) : null}
-                        {(target.attempts ?? 1) > 1 ? (
-                          <span className="text-[10px] text-muted">×{target.attempts}</span>
-                        ) : null}
-                        {notAdvertised ? (
-                          <span className="rounded bg-canvas px-1.5 py-0.5 text-[10px] text-muted">
-                            not in upstream /models
+                {targetStates.map(
+                  (
+                    {
+                      target,
+                      isNative,
+                      targetEnabled,
+                      targetSlug,
+                      breakerKey,
+                      pausedUntil,
+                      skipReason,
+                    },
+                    tIndex,
+                  ) => {
+                    const isActivePrimary = tIndex === activeTargetIndex;
+                    const moveTarget = (delta: -1 | 1) => {
+                      const next = [...targets];
+                      const swap = tIndex + delta;
+                      if (swap < 0 || swap >= next.length) return;
+                      [next[tIndex], next[swap]] = [next[swap]!, next[tIndex]!];
+                      onUpdate({ ...route, targets: next });
+                    };
+                    const toggleTarget = () => {
+                      const next = targets.map((item, idx) =>
+                        idx === tIndex ? { ...item, enabled: !(item.enabled ?? true) } : item,
+                      );
+                      onUpdate({ ...route, targets: next });
+                    };
+                    return (
+                      <div
+                        key={`${target.kind ?? "upstream"}:${targetSlug}`}
+                        className={`flex flex-wrap items-center justify-between gap-2 rounded-md border px-2.5 py-1.5 text-[11px] ${
+                          skipReason === undefined
+                            ? "border-line/70 bg-panel"
+                            : "border-line/40 bg-panel/40 opacity-55"
+                        }`}
+                      >
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-mono text-[10px] text-muted">{tIndex + 1}.</span>
+                          <span className="font-medium text-content">
+                            {target.label ??
+                              (isNative ? "Native (Enterprise / OAuth)" : targetSlug)}
                           </span>
-                        ) : null}
-                        {pausedUntil ? (
-                          <span className="inline-flex items-center gap-1.5 rounded bg-danger-dim px-1.5 py-0.5 text-[10px] text-danger">
-                            paused until {new Date(pausedUntil).toLocaleTimeString()}
-                            <button
-                              type="button"
-                              onClick={() => onResetBreaker(breakerKey)}
-                              className="underline"
+                          {!isNative && target.label ? (
+                            <span className="font-mono text-[10px] text-muted">{targetSlug}</span>
+                          ) : null}
+                          {(target.attempts ?? 1) > 1 ? (
+                            <span className="text-[10px] text-muted">×{target.attempts}</span>
+                          ) : null}
+                          {isActivePrimary ? (
+                            <span className="rounded bg-accent-dim px-1.5 py-0.5 text-[10px] font-semibold text-accent">
+                              active
+                            </span>
+                          ) : null}
+                          {skipReason && !pausedUntil ? (
+                            <span
+                              title={
+                                skipReason === "not in upstream /models"
+                                  ? "Auto-skipped while absent from Enterprise /models; will activate automatically if enabled."
+                                  : undefined
+                              }
+                              className="rounded bg-canvas px-1.5 py-0.5 text-[10px] text-muted"
                             >
-                              Reset
-                            </button>
-                          </span>
-                        ) : null}
+                              skipped · {skipReason}
+                            </span>
+                          ) : null}
+                          {pausedUntil ? (
+                            <span className="inline-flex items-center gap-1.5 rounded bg-danger-dim px-1.5 py-0.5 text-[10px] text-danger">
+                              skipped · paused until {new Date(pausedUntil).toLocaleTimeString()}
+                              <button
+                                type="button"
+                                onClick={() => onResetBreaker(breakerKey)}
+                                className="underline"
+                              >
+                                Reset
+                              </button>
+                            </span>
+                          ) : null}
+                        </div>
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            aria-label={`Move target ${tIndex + 1} up`}
+                            disabled={pending || tIndex === 0}
+                            onClick={() => moveTarget(-1)}
+                            className="rounded p-1 text-muted hover:bg-canvas hover:text-ink disabled:opacity-30"
+                          >
+                            <ArrowUp size={12} />
+                          </button>
+                          <button
+                            type="button"
+                            aria-label={`Move target ${tIndex + 1} down`}
+                            disabled={pending || tIndex === targets.length - 1}
+                            onClick={() => moveTarget(1)}
+                            className="rounded p-1 text-muted hover:bg-canvas hover:text-ink disabled:opacity-30"
+                          >
+                            <ArrowDown size={12} />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={pending}
+                            onClick={toggleTarget}
+                            className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                              targetEnabled ? "bg-accent-dim text-accent" : "bg-canvas text-muted"
+                            }`}
+                          >
+                            {targetEnabled ? "On" : "Off"}
+                          </button>
+                        </div>
                       </div>
-                      <div className="flex items-center gap-1">
-                        <button
-                          type="button"
-                          aria-label={`Move target ${tIndex + 1} up`}
-                          disabled={pending || tIndex === 0}
-                          onClick={() => moveTarget(-1)}
-                          className="rounded p-1 text-muted hover:bg-canvas hover:text-ink disabled:opacity-30"
-                        >
-                          <ArrowUp size={12} />
-                        </button>
-                        <button
-                          type="button"
-                          aria-label={`Move target ${tIndex + 1} down`}
-                          disabled={pending || tIndex === (route.targets?.length ?? 1) - 1}
-                          onClick={() => moveTarget(1)}
-                          className="rounded p-1 text-muted hover:bg-canvas hover:text-ink disabled:opacity-30"
-                        >
-                          <ArrowDown size={12} />
-                        </button>
-                        <button
-                          type="button"
-                          disabled={pending}
-                          onClick={toggleTarget}
-                          className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
-                            targetEnabled ? "bg-accent-dim text-accent" : "bg-canvas text-muted"
-                          }`}
-                        >
-                          {targetEnabled ? "On" : "Off"}
-                        </button>
-                      </div>
-                    </div>
-                  );
-                })}
+                    );
+                  },
+                )}
               </div>
             </div>
           ) : null}
