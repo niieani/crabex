@@ -1095,7 +1095,7 @@ async function proxyHttpRequest(
     if (isModelsRequest(request.method, requestUrl.pathname)) {
       const routedAgents = proxyConfigSource?.get().routed_agents;
       return await transformModelsResponse(downstream, {
-        routes,
+        routes: routes.filter((route) => route.enabled),
         adjustments: routeSet.adjustments,
         fixture: { models: getFixtureModels(), pins: routeSet.fixturePins },
         preferNativeSpawnModels:

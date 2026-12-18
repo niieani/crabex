@@ -101,6 +101,30 @@ describe("transformModels", () => {
     ]);
   });
 
+  it("omits disabled routes from advertised models", async () => {
+    const disabledRoute = modelRouteFromConfig({
+      authorization_env: "CLIPROXYAPI_KEY",
+      enabled: false,
+      model: {
+        description: "Disabled route",
+        display_name: "Disabled Model",
+        priority: 1,
+        slug: "disabled-model",
+        template_slug: "gpt-5.6-terra",
+      },
+      upstream: "http://127.0.0.1:8317/v1",
+    });
+
+    const result = transformModels({ models: [template] }, [disabledRoute, route]);
+    expect(result.models.map((m) => m.slug)).toEqual(["kimi-k3", "gpt-5.6-terra"]);
+
+    const response = await transformModelsResponse(Response.json({ models: [template] }), {
+      routes: [disabledRoute],
+    });
+    const body = (await response.json()) as { models: { slug: string }[] };
+    expect(body.models.map((m) => m.slug)).toEqual(["gpt-5.6-terra"]);
+  });
+
   it("applies local capability overrides and removes inherited lifecycle metadata", () => {
     const result = transformModels({ models: [template] }, [route]);
 

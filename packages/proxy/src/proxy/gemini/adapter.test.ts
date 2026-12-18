@@ -16,7 +16,7 @@ import {
   sanitizeMixedProviderHistory,
 } from "../mixed-provider-history.ts";
 import { parseSseEvents } from "../responses-bridge.ts";
-import { brokerRouteEligibility } from "../search-broker.ts";
+import { brokerRouteEligibility, runSearchBroker } from "../search-broker.ts";
 import { startReverseProxy, type RunningProxy } from "../server.ts";
 import { geminiFetch } from "./adapter.ts";
 import { GeminiEnvelope, type Json } from "./envelope.ts";
@@ -108,7 +108,14 @@ describe("Gemini route configuration & URL building", () => {
     });
     expect(brokerRouteEligibility(compiled, { GEMINI_KEY: "secret" })).toMatchObject({
       eligible: false,
-      code: "api",
+      code: "web_search",
+    });
+    const translateRoute = modelRouteFromConfig({
+      ...parsed.routes[0]!,
+      tool_policy: { web_search: "translate" },
+    });
+    expect(brokerRouteEligibility(translateRoute, { GEMINI_KEY: "secret" })).toEqual({
+      eligible: true,
     });
   });
 
@@ -1479,5 +1486,85 @@ describe("Gemini brokered web search, auth headers, compaction, and proxy integr
       key,
     );
     expect(nextPrepared.body.tools).toEqual([{ googleSearch: {} }]);
+  });
+
+  it("brokers web search through a Gemini route with Google Search grounding and flex failover", async () => {
+    const requestedPaths: string[] = [];
+    const bodies: Json[] = [];
+    const server = startMockServer(async (req) => {
+      const url = new URL(req.url);
+      requestedPaths.push(url.pathname);
+      bodies.push((await req.json()) as Json);
+      if (url.pathname.includes("gemini-4-hydrogen-flex")) {
+        return Response.json({ error: { message: "overloaded" } }, { status: 429 });
+      }
+      return sseResponse([
+        {
+          candidates: [
+            {
+              content: {
+                role: "model",
+                parts: [
+                  { text: "internal thought", thought: true },
+                  { text: "Bun homepage is https://bun.com/" },
+                ],
+              },
+              groundingMetadata: {
+                webSearchQueries: ["bun runtime homepage"],
+                groundingChunks: [{ web: { uri: "https://bun.com/", title: "Bun" } }],
+              },
+              finishReason: "STOP",
+            },
+          ],
+          usageMetadata: {
+            promptTokenCount: 42,
+            candidatesTokenCount: 15,
+            thoughtsTokenCount: 5,
+          },
+        },
+      ]);
+    });
+
+    process.env.TEST_GEMINI_BROKER_KEY = "gemini-broker-secret";
+    try {
+      const brokerRoute = modelRouteFromConfig({
+        api: "gemini",
+        authorization_env: "TEST_GEMINI_BROKER_KEY",
+        upstream: `${server.url.origin}/gemini`,
+        targets: [
+          { upstream_model: "gemini-4-hydrogen-flex", attempts: 1 },
+          { upstream_model: "gemini-4-hydrogen", attempts: 1 },
+        ],
+        retry: { backoff_ms: [0] },
+        tool_policy: { web_search: "translate" },
+        gemini: { auth: "bearer", thinking: "level" },
+        model: {
+          slug: "gemini-4-hydrogen-flex",
+          display_name: "Gemini 4 Hydrogen Flex",
+          description: "Gemini broker",
+          priority: 1,
+          template_slug: "gpt-6-astra",
+        },
+      });
+
+      expect(brokerRouteEligibility(brokerRoute, process.env)).toEqual({ eligible: true });
+      const result = await runSearchBroker(
+        brokerRoute,
+        "bun runtime homepage",
+        new TargetBreakers(),
+      );
+      expect(result.error).toBeUndefined();
+      expect(result.text).toBe("Bun homepage is https://bun.com/");
+      expect(result.sources).toEqual([{ url: "https://bun.com/", title: "Bun" }]);
+      expect(result.usage).toEqual({ inputTokens: 42, outputTokens: 20 });
+      expect(requestedPaths).toEqual([
+        "/gemini/v1beta/models/gemini-4-hydrogen-flex:streamGenerateContent",
+        "/gemini/v1beta/models/gemini-4-hydrogen:streamGenerateContent",
+      ]);
+      expect(bodies[0]?.tools).toEqual([{ googleSearch: {} }]);
+      expect(bodies[0]?.toolConfig).toEqual({ includeServerSideToolInvocations: true });
+    } finally {
+      delete process.env.TEST_GEMINI_BROKER_KEY;
+    }
   });
 });

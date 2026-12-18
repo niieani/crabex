@@ -42,9 +42,9 @@ export function RouteProxySettings({ routes }: { routes: ModelRouteConfig[] }) {
             <BrokerRouteOptions routes={routes} selected={state.search_broker.route} />
           </select>
           <p className="mt-2 text-[11px] leading-5 text-muted">
-            Anthropic routes with web_search: broker use this OpenAI Responses route unless they set
-            an override. Default: gpt-6-luna. The broker route must be enabled, authorized, and pass
-            web search.
+            Routes with web_search: broker use this OpenAI Responses (web_search: pass) or Gemini
+            (web_search: translate) route unless they set an override. Default: gpt-6-luna. The
+            broker route must be enabled and authorized.
           </p>
           {brokerIssue ? (
             <p

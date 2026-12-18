@@ -65,13 +65,20 @@ export function brokerRouteEligibility(
       code: "disabled",
       reason: `Search broker route "${slug}" is disabled.`,
     };
-  if (route.api === "anthropic-messages" || route.api === "gemini")
+  if (route.api === "anthropic-messages")
     return {
       eligible: false,
       code: "api",
-      reason: `Search broker route "${slug}" must use OpenAI Responses.`,
+      reason: `Search broker route "${slug}" must use OpenAI Responses or Gemini.`,
     };
-  if (route.toolPolicy.web_search !== "pass")
+  if (route.api === "gemini") {
+    if (route.toolPolicy.web_search !== "translate")
+      return {
+        eligible: false,
+        code: "web_search",
+        reason: `Search broker route "${slug}" needs web_search: translate (effective: ${route.toolPolicy.web_search}).`,
+      };
+  } else if (route.toolPolicy.web_search !== "pass")
     return {
       eligible: false,
       code: "web_search",
@@ -106,7 +113,7 @@ export function brokerRouteFor(
   const route = routes.find((candidate) => candidate.model.slug === slug);
   if (route === undefined)
     throw new SearchBrokerRouteError(
-      `model route "${anthropicSlug}" web_search broker requires usable OpenAI Responses route "${slug}" with web_search: "pass"`,
+      `model route "${anthropicSlug}" web_search broker requires usable OpenAI Responses (web_search: "pass") or Gemini (web_search: "translate") route "${slug}"`,
     );
   const eligibility = brokerRouteEligibility(route, process.env);
   if (!eligibility.eligible && eligibility.code === "authorization") {
@@ -116,7 +123,7 @@ export function brokerRouteFor(
   }
   if (!eligibility.eligible)
     throw new SearchBrokerRouteError(
-      `model route "${anthropicSlug}" web_search broker requires usable OpenAI Responses route "${slug}" with web_search: "pass"`,
+      `model route "${anthropicSlug}" web_search broker requires usable OpenAI Responses (web_search: "pass") or Gemini (web_search: "translate") route "${slug}"`,
     );
   return route;
 }
@@ -128,6 +135,9 @@ export async function runSearchBroker(
   signal?: AbortSignal,
   declaration?: Record<string, unknown>,
 ): Promise<BrokerResult> {
+  if (route.api === "gemini") {
+    return runGeminiSearchBroker(route, query, breakers, signal);
+  }
   const timeout = AbortSignal.timeout(BROKER_TIMEOUT_MS);
   const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
   try {
@@ -179,6 +189,163 @@ export async function runSearchBroker(
             : { code: "broker_error" },
     };
   }
+}
+
+async function runGeminiSearchBroker(
+  route: ModelRoute,
+  query: string,
+  breakers: TargetBreakers,
+  signal?: AbortSignal,
+): Promise<BrokerResult> {
+  const timeout = AbortSignal.timeout(BROKER_TIMEOUT_MS);
+  const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
+  try {
+    const authorization = authorizationFor(route, process.env);
+    const headers: Record<string, string> = {
+      "content-type": "application/json",
+      accept: "text/event-stream",
+      ...(route.gemini?.auth === "api-key"
+        ? { "x-goog-api-key": authorization.replace(/^Bearer /, "") }
+        : { authorization }),
+    };
+    const thinking = route.gemini?.thinking ?? "level";
+    const thinkingConfig =
+      thinking === "disabled"
+        ? undefined
+        : thinking === "budget"
+          ? { thinkingBudget: Math.min(route.gemini?.budget_tokens ?? 1024, 2048) }
+          : { thinkingLevel: "low" };
+    const generationConfig: Record<string, unknown> = {
+      maxOutputTokens: Math.min(route.gemini?.max_tokens ?? 4096, 4096),
+      ...(thinkingConfig === undefined ? {} : { thinkingConfig }),
+    };
+    const body = JSON.stringify({
+      systemInstruction: {
+        parts: [
+          {
+            text: "Use Google Search. Return a concise factual answer with source URLs. Do not invent sources.",
+          },
+        ],
+      },
+      contents: [{ role: "user", parts: [{ text: `Search the web for: ${query}` }] }],
+      tools: [{ googleSearch: {} }],
+      toolConfig: { includeServerSideToolInvocations: true },
+      generationConfig,
+    });
+    const response = await fetchWithFailover({
+      route,
+      breakers,
+      signal: combined,
+      requestFor: (target) => ({
+        url: responseTargetUrl(route, "", target.upstreamModel),
+        init: {
+          method: "POST",
+          headers,
+          body,
+          redirect: "manual",
+        },
+      }),
+    });
+    if (!response.response.ok) {
+      await response.response.body?.cancel();
+      throw new BrokerCallError({ code: "http_error", status: response.response.status });
+    }
+    return await completedGeminiBrokerResponse(response.response);
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    return {
+      text: "",
+      sources: [],
+      usage: { inputTokens: 0, outputTokens: 0 },
+      error:
+        error instanceof BrokerCallError
+          ? error.failure
+          : combined.aborted
+            ? { code: "timeout" }
+            : { code: "broker_error" },
+    };
+  }
+}
+
+async function completedGeminiBrokerResponse(response: Response): Promise<BrokerResult> {
+  const chunks: Record<string, unknown>[] = [];
+  if (!response.headers.get("content-type")?.includes("text/event-stream")) {
+    const value: unknown = await response.json();
+    if (Array.isArray(value)) {
+      for (const item of value) {
+        if (record(item)) chunks.push(item);
+      }
+    } else if (record(value)) {
+      chunks.push(value);
+    } else {
+      throw new Error("Invalid Gemini broker response");
+    }
+  } else {
+    if (!response.body) throw new Error("Gemini broker response has no body");
+    let bytes = 0;
+    for await (const data of parseSseEvents(response.body)) {
+      bytes += Buffer.byteLength(data);
+      if (bytes > MAX_BROKER_BYTES) throw new BrokerCallError({ code: "response_too_large" });
+      const parsed: unknown = JSON.parse(data);
+      if (record(parsed)) chunks.push(parsed);
+    }
+  }
+  if (chunks.length === 0) throw new BrokerCallError({ code: "incomplete_stream" });
+
+  const textParts: string[] = [];
+  const sources = new Map<string, string>();
+  let inputTokens = 0;
+  let outputTokens = 0;
+  let sawTerminal = false;
+
+  for (const chunk of chunks) {
+    if (chunk.error !== undefined) throw new BrokerCallError({ code: "response_failed" });
+    if (record(chunk.usageMetadata)) {
+      inputTokens = Number(chunk.usageMetadata.promptTokenCount ?? inputTokens);
+      const candidates = Number(chunk.usageMetadata.candidatesTokenCount ?? 0);
+      const thoughts = Number(chunk.usageMetadata.thoughtsTokenCount ?? 0);
+      outputTokens = candidates + thoughts;
+      sawTerminal = true;
+    }
+    const candidates = Array.isArray(chunk.candidates) ? chunk.candidates : [];
+    const candidate = candidates[0];
+    if (!record(candidate)) continue;
+    if (typeof candidate.finishReason === "string" && candidate.finishReason.length > 0) {
+      sawTerminal = true;
+      if (candidate.finishReason !== "STOP" && candidate.finishReason !== "MAX_TOKENS") {
+        throw new BrokerCallError({ code: "response_incomplete" });
+      }
+    }
+    if (
+      record(candidate.groundingMetadata) &&
+      Array.isArray(candidate.groundingMetadata.groundingChunks)
+    ) {
+      for (const item of candidate.groundingMetadata.groundingChunks) {
+        if (!record(item) || !record(item.web)) continue;
+        const uri = typeof item.web.uri === "string" ? item.web.uri.trim() : "";
+        if (!/^https?:\/\//.test(uri)) continue;
+        const title =
+          typeof item.web.title === "string" && item.web.title.trim() ? item.web.title.trim() : uri;
+        sources.set(uri, title);
+      }
+    }
+    if (record(candidate.content) && Array.isArray(candidate.content.parts)) {
+      for (const part of candidate.content.parts) {
+        if (!record(part) || part.thought === true) continue;
+        if (typeof part.text === "string" && part.text.length > 0) {
+          textParts.push(part.text);
+        }
+      }
+    }
+  }
+  if (!sawTerminal && textParts.length === 0) {
+    throw new BrokerCallError({ code: "incomplete_stream" });
+  }
+  return {
+    text: textParts.join("").slice(0, 4000),
+    sources: [...sources].slice(0, 8).map(([url, title]) => ({ url, title })),
+    usage: { inputTokens, outputTokens },
+  };
 }
 
 function webSearchTool(declaration?: Record<string, unknown>): Record<string, unknown> {

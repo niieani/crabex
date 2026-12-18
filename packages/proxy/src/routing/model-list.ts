@@ -104,8 +104,9 @@ export function transformModels(
     (model) => (pins.has(model.slug) ? (fixtureBySlug.get(model.slug) ?? model) : model),
   );
   const templates = resolveTemplates(response, fixture);
+  const enabledRoutes = modelRoutes.filter((route) => route.enabled);
   const advertisedSlugs = new Set<string>();
-  const advertisedModels = modelRoutes.map((route) => {
+  const advertisedModels = enabledRoutes.map((route) => {
     if (advertisedSlugs.has(route.model.slug)) {
       throw new Error(`duplicate routed model slug: ${route.model.slug}`);
     }
@@ -197,7 +198,7 @@ export function transformModels(
   });
 
   const combined = prependModels({ ...response, models: upstreamModels }, advertisedModels);
-  const routeBySlug = new Map(modelRoutes.map((route) => [route.model.slug, route]));
+  const routeBySlug = new Map(enabledRoutes.map((route) => [route.model.slug, route]));
   return {
     ...combined,
     models: combined.models.map((model) => {
@@ -228,7 +229,7 @@ export async function transformModelsResponse(
   if (!response.ok) {
     return response;
   }
-  const routes = options.routes ?? [];
+  const routes = (options.routes ?? []).filter((route) => route.enabled);
   const adjustments = options.adjustments ?? [];
   const observe = options.observe;
   const applyTransformations = options.applyTransformations;
