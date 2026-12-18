@@ -27,6 +27,10 @@ export interface PreparedGemini {
 
 const DEFAULT_MAX_TOKENS = 65536;
 
+/** Treats a `-flex` target and its standard counterpart as the same Gemini model for thought replay. */
+const normalizeReplayModel = (model: string): string =>
+  model.endsWith("-flex") ? model.slice(0, -"-flex".length) : model;
+
 const fail = (message: string): never => {
   throw new GeminiRequestError(message);
 };
@@ -302,7 +306,12 @@ export function prepareGemini(
           break;
         }
         if (state.kind !== "thought") fail("Invalid thinking replay item");
-        if (compact || state.model !== model) break;
+        if (
+          compact ||
+          typeof state.model !== "string" ||
+          normalizeReplayModel(state.model) !== normalizeReplayModel(model)
+        )
+          break;
         if (Array.isArray(state.thoughts) && state.thoughts.length > 0) {
           const thoughtParts: Json[] = [];
           for (const entry of state.thoughts) {

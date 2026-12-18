@@ -4338,6 +4338,68 @@ describe("model routing and config bundle override", () => {
 
     expect(await nextMessage(client)).toBe("chatgpt");
   });
+
+  it("reads updated model routes on an already-open WebSocket connection", async () => {
+    const seenModels: string[] = [];
+    const gateway = await startHttpServer(async (request, response) => {
+      const payload = JSON.parse((await readBody(request)).toString("utf8")) as { model: string };
+      seenModels.push(payload.model);
+      response.writeHead(200, { "content-type": "text/event-stream" });
+      response.end(
+        `data: ${JSON.stringify({ type: "response.completed", response: { id: `resp_${seenModels.length}`, model: payload.model, status: "completed", output: [] } })}\n\n`,
+      );
+    });
+    const chatgpt = await startWebSocketServer(() => {});
+    process.env.ACT_TEST_ROUTE_KEY = "gateway-secret";
+    try {
+      const makeLiveRoute = (upstreamModel: string) =>
+        modelRouteFromConfig({
+          ...routeConfigForTest(gateway.origin),
+          transport: "http",
+          upstream: `${gateway.origin}/v1`,
+          upstream_model: upstreamModel,
+          model: {
+            ...routeConfigForTest(gateway.origin).model,
+            slug: "live-refresh-model",
+          },
+        });
+      let currentRoutes = [makeLiveRoute("live-refresh-model-flex")];
+      const proxy = await startReverseProxy({
+        host: "127.0.0.1",
+        port: 0,
+        upstreamOrigin: chatgpt.origin,
+        captureSink: new MemoryCaptureSink(),
+        modelRouteSource: {
+          get: () => ({ routes: currentRoutes, adjustments: [], fixturePins: [] }),
+        },
+      });
+      closeables.push(() => proxy.close());
+
+      const client = new WebSocket(
+        proxy.origin.replace("http://", "ws://") + "/backend-api/codex/responses",
+        { headers: { authorization: "Bearer oauth-secret" } },
+      );
+      closeables.push(async () => client.close());
+      await opened(client);
+
+      client.send(
+        JSON.stringify({ type: "response.create", model: "live-refresh-model", input: [] }),
+      );
+      expect(JSON.parse(await nextMessage(client))).toMatchObject({ type: "response.completed" });
+
+      // Simulate a route-source refresh that drops the -flex target while the WS stays open.
+      currentRoutes = [makeLiveRoute("live-refresh-model")];
+
+      client.send(
+        JSON.stringify({ type: "response.create", model: "live-refresh-model", input: [] }),
+      );
+      expect(JSON.parse(await nextMessage(client))).toMatchObject({ type: "response.completed" });
+
+      expect(seenModels).toEqual(["live-refresh-model-flex", "live-refresh-model"]);
+    } finally {
+      delete process.env.ACT_TEST_ROUTE_KEY;
+    }
+  });
 });
 
 describe("sanitizeCloseCode", () => {

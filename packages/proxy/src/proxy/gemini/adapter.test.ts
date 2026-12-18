@@ -1567,4 +1567,92 @@ describe("Gemini brokered web search, auth headers, compaction, and proxy integr
       delete process.env.TEST_GEMINI_BROKER_KEY;
     }
   });
+
+  it("replays thoughtSignature across -flex and standard variants of the same Gemini model", async () => {
+    const key = new Uint8Array(32).fill(9);
+    const route = makeRoute({ upstream_model: "gemini-4-neon" });
+    const tools = [
+      {
+        type: "function",
+        name: "exec_command",
+        description: "Run command",
+        parameters: { type: "object", properties: { cmd: { type: "string" } } },
+      },
+    ];
+
+    const preparedFlex = prepareGemini(
+      { model: "gemini-4-neon-flex", input: "Run ls", tools },
+      route,
+      key,
+    );
+    const upstream = sseResponse([
+      {
+        candidates: [
+          {
+            content: {
+              role: "model",
+              parts: [
+                { text: "Thinking on flex.", thought: true, thoughtSignature: "SIG_FLEX_THOUGHT" },
+                {
+                  functionCall: { id: "call_flex_1", name: "exec_command", args: { cmd: "ls" } },
+                  thoughtSignature: "SIG_FLEX_FC",
+                },
+              ],
+            },
+            finishReason: "STOP",
+          },
+        ],
+      },
+    ]);
+    const events: Json[] = [];
+    for await (const raw of geminiEvents(upstream, preparedFlex, "gemini-4-neon")) {
+      events.push(JSON.parse(raw) as Json);
+    }
+    const completed = events.find((e) => e.type === "response.completed")!.response as Json;
+    const output = completed.output as Json[];
+    const reasoning = output.find((item) => item.type === "reasoning")!;
+    const functionCall = output.find((item) => item.type === "function_call")!;
+
+    // Next turn switches from gemini-4-neon-flex -> gemini-4-neon (standard)
+    const preparedStandard = prepareGemini(
+      {
+        model: "gemini-4-neon",
+        input: [
+          { type: "message", role: "user", content: [{ type: "input_text", text: "Run ls" }] },
+          functionCall,
+          reasoning,
+          { type: "function_call_output", call_id: "call_flex_1", output: "ok" },
+        ],
+        tools,
+      },
+      route,
+      key,
+    );
+    const contents = preparedStandard.body.contents as Json[];
+    const modelTurn = contents.find((turn) => turn.role === "model")!;
+    const fcPart = (modelTurn.parts as Json[]).find((part) => part.functionCall !== undefined)!;
+    expect(fcPart.thoughtSignature).toBe("SIG_FLEX_FC");
+
+    // A genuinely different model must still not replay foreign thought signatures
+    const preparedOtherModel = prepareGemini(
+      {
+        model: "gemini-4-carbon",
+        input: [
+          { type: "message", role: "user", content: [{ type: "input_text", text: "Run ls" }] },
+          functionCall,
+          reasoning,
+          { type: "function_call_output", call_id: "call_flex_1", output: "ok" },
+        ],
+        tools,
+      },
+      makeRoute({ upstream_model: "gemini-4-carbon" }),
+      key,
+    );
+    const otherContents = preparedOtherModel.body.contents as Json[];
+    const otherModelTurn = otherContents.find((turn) => turn.role === "model")!;
+    const otherFcPart = (otherModelTurn.parts as Json[]).find(
+      (part) => part.functionCall !== undefined,
+    )!;
+    expect(otherFcPart.thoughtSignature).toBeUndefined();
+  });
 });

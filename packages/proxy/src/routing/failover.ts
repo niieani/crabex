@@ -7,6 +7,8 @@ import type { ModelRoute, RouteRetryPolicy, RouteTarget } from "./model-routes.t
 
 export const NATIVE_QUOTA_BREAKER_KEY = "native::quota";
 const DEFAULT_QUOTA_COOLDOWN_MS = 15 * 60 * 1000;
+/** Default headers/TTFT budget for `-flex` targets when a non-native fallback target exists. */
+export const DEFAULT_FLEX_TIMEOUT_MS = 45_000;
 
 /**
  * How to react to a failed attempt:
@@ -386,6 +388,11 @@ export interface FetchWithFailoverOptions {
   breakers?: TargetBreakers;
   /** When false, skips -flex targets if at least one enabled non-flex upstream target exists. */
   preferFlexTargets?: boolean;
+  /**
+   * Headers/first-event timeout in ms for `-flex` targets when a fallback target exists.
+   * Defaults to `DEFAULT_FLEX_TIMEOUT_MS`; pass `0` to disable.
+   */
+  flexTimeoutMs?: number;
   fetchImpl?: (url: URL, init: RequestInit) => Promise<Response>;
   sleep?: (ms: number) => Promise<void>;
   onEvent?: (event: FailoverEvent) => void;
@@ -457,6 +464,13 @@ export async function fetchWithFailover(
       options.onEvent?.({ type: "breaker-open", targetIndex, upstreamModel });
       continue;
     }
+    const hasFallbackTarget = route.targets
+      .slice(targetIndex + 1)
+      .some((candidate) => candidate.enabled && candidate.kind !== "native");
+    const attemptTimeoutMs =
+      isFlexTarget(target) && hasFallbackTarget
+        ? (options.flexTimeoutMs ?? DEFAULT_FLEX_TIMEOUT_MS)
+        : undefined;
     let exhausted = false;
     for (let attempt = 0; attempt < target.attempts; attempt++) {
       if (attempt > 0) {
@@ -482,11 +496,82 @@ export async function fetchWithFailover(
       const { url, init } = requestFor(target);
       const startedAt = performance.now();
       const durationMs = () => Math.round(performance.now() - startedAt);
+      const timeoutController =
+        attemptTimeoutMs !== undefined && attemptTimeoutMs > 0 ? new AbortController() : undefined;
+      let timedOut = false;
+      const timer =
+        timeoutController !== undefined
+          ? setTimeout(() => {
+              timedOut = true;
+              timeoutController.abort(
+                new DOMException(
+                  `Flex target ${upstreamModel} timed out after ${attemptTimeoutMs}ms`,
+                  "TimeoutError",
+                ),
+              );
+            }, attemptTimeoutMs)
+          : undefined;
+      const baseSignal = init.signal ?? options.signal;
+      const attemptSignal =
+        timeoutController === undefined
+          ? baseSignal
+          : baseSignal
+            ? AbortSignal.any([baseSignal, timeoutController.signal])
+            : timeoutController.signal;
+      const attemptInit: RequestInit =
+        attemptSignal === undefined ? init : { ...init, signal: attemptSignal };
+
       let response: Response;
       try {
-        response = await fetchImpl(url, init);
+        response = await fetchImpl(url, attemptInit);
+        if (response.ok) {
+          const resolved = await resolveEventStreamResponse(response);
+          if (resolved.kind === "ok") {
+            breakers.recordSuccess(key);
+            attempts.push({
+              upstreamModel,
+              outcome: "served",
+              status: response.status,
+              durationMs: durationMs(),
+            });
+            options.onEvent?.({
+              type: "attempt-finished",
+              targetIndex,
+              upstreamModel,
+              attempt: attempt + 1,
+              maxAttempts: target.attempts,
+              outcome: "served",
+              status: response.status,
+            });
+            return { response: resolved.response, attempts, servedBy: upstreamModel };
+          }
+          response = new Response(
+            JSON.stringify({
+              error: {
+                code: resolved.status === 429 ? "rate_limit_exceeded" : "anthropic_overloaded",
+                message:
+                  resolved.status === 429 ? "rate_limit_exceeded" : "Anthropic upstream overloaded",
+              },
+            }),
+            { status: resolved.status, headers: { "content-type": "application/json" } },
+          );
+        }
       } catch (error) {
         options.signal?.throwIfAborted();
+        if (timedOut) {
+          attempts.push({ upstreamModel, outcome: "failover", durationMs: durationMs() });
+          options.onEvent?.({
+            type: "attempt-finished",
+            targetIndex,
+            upstreamModel,
+            attempt: attempt + 1,
+            maxAttempts: target.attempts,
+            outcome: "failover",
+          });
+          lastFailure = { error };
+          exhausted = true;
+          break;
+        }
         attempts.push({ upstreamModel, outcome: "network-error", durationMs: durationMs() });
         options.onEvent?.({
           type: "attempt-finished",
@@ -499,38 +584,8 @@ export async function fetchWithFailover(
         lastFailure = { error };
         if (attempt + 1 >= target.attempts) exhausted = true;
         continue;
-      }
-      if (response.ok) {
-        const resolved = await resolveEventStreamResponse(response);
-        if (resolved.kind === "ok") {
-          breakers.recordSuccess(key);
-          attempts.push({
-            upstreamModel,
-            outcome: "served",
-            status: response.status,
-            durationMs: durationMs(),
-          });
-          options.onEvent?.({
-            type: "attempt-finished",
-            targetIndex,
-            upstreamModel,
-            attempt: attempt + 1,
-            maxAttempts: target.attempts,
-            outcome: "served",
-            status: response.status,
-          });
-          return { response: resolved.response, attempts, servedBy: upstreamModel };
-        }
-        response = new Response(
-          JSON.stringify({
-            error: {
-              code: resolved.status === 429 ? "rate_limit_exceeded" : "anthropic_overloaded",
-              message:
-                resolved.status === 429 ? "rate_limit_exceeded" : "Anthropic upstream overloaded",
-            },
-          }),
-          { status: resolved.status, headers: { "content-type": "application/json" } },
-        );
+      } finally {
+        if (timer !== undefined) clearTimeout(timer);
       }
       const failureClass = classifyHttpFailure(response.status, route.retry.onStatus);
       if (failureClass === "fatal") {

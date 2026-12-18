@@ -33,11 +33,12 @@ export function anthropicFetch(
       if (route.anthropic?.drop_mismatched_thinking)
         beta.add("thinking-binding-controls-2026-08-01");
       if (beta.size) headers.set("anthropic-beta", [...beta].join(","));
+      const requestSignal = init.signal ?? signal;
       const response = await fetch(url, {
         method: "POST",
         headers,
         body: JSON.stringify(prepared.body),
-        signal,
+        signal: requestSignal,
         redirect: "manual",
       });
       if (!response.ok) {

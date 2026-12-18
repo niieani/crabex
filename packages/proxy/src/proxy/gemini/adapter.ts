@@ -30,11 +30,12 @@ export function geminiFetch(
       } else {
         headers.set("authorization", authorization);
       }
+      const requestSignal = init.signal ?? signal;
       const response = await fetch(url, {
         method: "POST",
         headers,
         body: JSON.stringify(prepared.body),
-        signal,
+        signal: requestSignal,
         redirect: "manual",
       });
       if (!response.ok) {

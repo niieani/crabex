@@ -173,7 +173,7 @@ export interface RunningProxy {
 }
 
 interface BridgeContext {
-  routes: readonly ModelRoute[];
+  getRoutes: () => readonly ModelRoute[];
   search: string;
   baseHeaders: Record<string, string>;
   breakers: TargetBreakers;
@@ -470,7 +470,7 @@ export async function startReverseProxy(options: ReverseProxyOptions): Promise<R
               agentInspected === undefined
                 ? undefined
                 : (data.connectedRoute ??
-                  modelRouteFor(data.bridge?.routes ?? [], agentInspected.model));
+                  modelRouteFor(data.bridge?.getRoutes() ?? [], agentInspected.model));
             const targetFamily =
               agentRoute === undefined
                 ? NATIVE_REASONING_FAMILY
@@ -520,7 +520,7 @@ export async function startReverseProxy(options: ReverseProxyOptions): Promise<R
               const matchedRoute =
                 data.bridge === undefined
                   ? undefined
-                  : modelRouteFor(data.bridge.routes, liveInspected.model);
+                  : modelRouteFor(data.bridge.getRoutes(), liveInspected.model);
               const nativeDecision =
                 matchedRoute !== undefined && data.bridge !== undefined
                   ? shouldPreferNativeTarget(
@@ -609,7 +609,7 @@ export async function startReverseProxy(options: ReverseProxyOptions): Promise<R
                 const nativeBridge =
                   data.proxyConfigSource?.get().routed_agents.enabled && scope !== undefined
                     ? new NativeRoutedAgentsBridge(
-                        routedAgentModels(data.bridge?.routes ?? []),
+                        routedAgentModels(data.bridge?.getRoutes() ?? []),
                         scope,
                         data.routedAgentRegistry,
                         data.routedAgentRegistry.callerPath(
@@ -1406,8 +1406,8 @@ async function upgradeWebSocket(
 ): Promise<Response | undefined> {
   try {
     const requestUrl = new URL(request.url);
-    const routes = modelRouteSource.get().routes.filter((route) => route.enabled);
-    const lazyRouting = routes.length > 0 && isResponsesPath(requestUrl.pathname);
+    const getRoutes = () => modelRouteSource.get().routes.filter((route) => route.enabled);
+    const lazyRouting = getRoutes().length > 0 && isResponsesPath(requestUrl.pathname);
     const baseHeaders = forwardedWebSocketHeaders(request.headers, cookies.header());
     const protocols = requestedProtocols(request.headers.get("sec-websocket-protocol"));
     const data: SocketData = {
@@ -1431,7 +1431,7 @@ async function upgradeWebSocket(
     if (lazyRouting) {
       const defaultTarget = webSocketTarget(targetUrl(upstreamOrigin, request.url));
       data.bridge = {
-        routes,
+        getRoutes,
         search: requestUrl.search,
         baseHeaders,
         breakers,
@@ -1440,7 +1440,7 @@ async function upgradeWebSocket(
       data.connectUpstream = async (firstValue) => {
         const inspected = inspectResponseModel(firstValue);
         const matched =
-          inspected === undefined ? undefined : modelRouteFor(routes, inspected.model);
+          inspected === undefined ? undefined : modelRouteFor(getRoutes(), inspected.model);
         const route =
           matched !== undefined &&
           shouldPreferNativeTarget(matched, breakers, upstreamCache?.get().models?.body)
@@ -1623,7 +1623,7 @@ function matchBridgeRoute(
   if (bridge === undefined) return undefined;
   const inspected = inspectResponseModel(value);
   if (inspected === undefined) return undefined;
-  const route = modelRouteFor(bridge.routes, inspected.model);
+  const route = modelRouteFor(bridge.getRoutes(), inspected.model);
   if (route === undefined || route.transport !== "http") return undefined;
   const decision = shouldPreferNativeTarget(
     route,
@@ -1702,7 +1702,7 @@ async function runBridgedCreate(
   const scope = agentScope ?? data.continuationSession;
   const prepared = prepareRoutedRequest({
     route,
-    routes: bridge.routes,
+    routes: bridge.getRoutes(),
     payload: inspected.payload,
     search: bridge.search,
     sessionKey: data.continuationSession,

@@ -593,4 +593,114 @@ describe("fetchWithFailover", () => {
     expect(result.servedBy).toBe("openai.gpt-6-astra");
     expect(seen).toEqual(["openai.gpt-6-astra"]);
   });
+
+  it("fails over immediately when a -flex target exceeds flexTimeoutMs before responding", async () => {
+    const seen: string[] = [];
+    const fetchImpl = (async (_url: URL, init?: RequestInit) => {
+      const body = JSON.parse(typeof init?.body === "string" ? init.body : "{}") as {
+        model: string;
+      };
+      seen.push(body.model);
+      if (body.model.endsWith("-flex")) {
+        return await new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => reject(init.signal?.reason), {
+            once: true,
+          });
+        });
+      }
+      return Response.json({ id: "resp_standard" });
+    }) as unknown as typeof fetch;
+
+    const result = await fetchWithFailover({
+      route: astraRoute(),
+      flexTimeoutMs: 25,
+      fetchImpl,
+      sleep: noSleep,
+      requestFor: (target) => ({
+        url: new URL("https://gateway.test/openai/v1/responses"),
+        init: { method: "POST", body: JSON.stringify({ model: target.upstreamModel }) },
+      }),
+    });
+
+    expect(result.servedBy).toBe("openai.gpt-6-astra");
+    // Should not burn remaining flex retries after a timeout — jump straight to standard.
+    expect(seen).toEqual(["openai.gpt-6-astra-flex", "openai.gpt-6-astra"]);
+    expect(result.attempts).toMatchObject([
+      { upstreamModel: "openai.gpt-6-astra-flex", outcome: "failover" },
+      { upstreamModel: "openai.gpt-6-astra", outcome: "served", status: 200 },
+    ]);
+  });
+
+  it("does not apply flexTimeoutMs when a -flex target has no fallback target", async () => {
+    const flexOnlyRoute = modelRouteFromConfig({
+      authorization_env: "OPENAI_API_KEY",
+      upstream: "https://gateway.test/openai/v1",
+      transport: "http",
+      targets: [{ upstream_model: "openai.gpt-6-astra-flex", attempts: 1 }],
+      model: {
+        slug: "gpt-6-astra-flex",
+        display_name: "GPT-6 Astra Flex",
+        description: "Flex only",
+        priority: 1,
+        template_slug: "gpt-6-astra",
+      },
+    });
+    const fetchImpl = (async (_url: URL, init?: RequestInit) => {
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      expect(init?.signal?.aborted ?? false).toBe(false);
+      return Response.json({ id: "resp_flex_slow" });
+    }) as unknown as typeof fetch;
+
+    const result = await fetchWithFailover({
+      route: flexOnlyRoute,
+      flexTimeoutMs: 15,
+      fetchImpl,
+      sleep: noSleep,
+      requestFor: (target) => ({
+        url: new URL("https://gateway.test/openai/v1/responses"),
+        init: { method: "POST", body: JSON.stringify({ model: target.upstreamModel }) },
+      }),
+    });
+
+    expect(result.servedBy).toBe("openai.gpt-6-astra-flex");
+  });
+
+  it("clears flexTimeoutMs once the first output SSE event commits so streaming can continue", async () => {
+    const encoder = new TextEncoder();
+    const fetchImpl = (async (_url: URL, init?: RequestInit) => {
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(
+            encoder.encode('data: {"type":"response.output_text.delta","delta":"hi"}\n\n'),
+          );
+          setTimeout(() => {
+            expect(init?.signal?.aborted ?? false).toBe(false);
+            controller.enqueue(
+              encoder.encode('data: {"type":"response.completed","response":{"id":"resp_1"}}\n\n'),
+            );
+            controller.close();
+          }, 40);
+        },
+      });
+      return new Response(stream, {
+        status: 200,
+        headers: { "content-type": "text/event-stream" },
+      });
+    }) as unknown as typeof fetch;
+
+    const result = await fetchWithFailover({
+      route: astraRoute(),
+      flexTimeoutMs: 15,
+      fetchImpl,
+      sleep: noSleep,
+      requestFor: (target) => ({
+        url: new URL("https://gateway.test/openai/v1/responses"),
+        init: { method: "POST", body: JSON.stringify({ model: target.upstreamModel }) },
+      }),
+    });
+
+    expect(result.servedBy).toBe("openai.gpt-6-astra-flex");
+    const text = await result.response.text();
+    expect(text).toContain("response.completed");
+  });
 });
