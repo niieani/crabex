@@ -1,5 +1,27 @@
 # Changelog
 
+## [1.2.0](https://github.com/niieani/crabex/compare/v1.1.0...v1.2.0) (2026-12-18)
+
+
+### Features
+
+* add Gemini audio input, ignore configuration_update, refresh models fixture ([cb184a1](https://github.com/niieani/crabex/commit/cb184a1d1e7ff4ad1dbc0affbc88d5bc51ebbde8))
+* add global Use Flex targets toggle and clarify active/skipped failover targets in UI ([5217409](https://github.com/niieani/crabex/commit/5217409cfc08a8622bd579ca2f90825b0ef54b2e))
+* add multi-tier native-first failover, quota reset breakers, and target order UI ([300c409](https://github.com/niieani/crabex/commit/300c409b2170dc54cc008960a5ac75ad06a6dda8))
+* add native Gemini route adapter (api: gemini) ([8a2509b](https://github.com/niieani/crabex/commit/8a2509b47fed6d9ee4f604b2434bc8d2ef695dab))
+* add native savings estimate, streaming TTFT/throughput metrics, and vendor-neutral AGENTS rule ([d7041b3](https://github.com/niieani/crabex/commit/d7041b35f109f5b227a7670dc2268b16fe5fd6a4))
+* **gemini:** support native Google Search grounding via web_search: translate ([c205f35](https://github.com/niieani/crabex/commit/c205f35ead942447d467a2fd66511c711501ea7b))
+* map Fast service_tier to skip flex, add route pricing + Usage & Cost dashboard, and upstream hide toggle ([241ac94](https://github.com/niieani/crabex/commit/241ac943fa58ac801345a963b6d056fe4471a404))
+
+
+### Bug Fixes
+
+* omit disabled routes from /models and support Gemini search brokers ([4b16c43](https://github.com/niieani/crabex/commit/4b16c43210f567617b2029c4a4934609ba5ab473))
+* **proxy:** refresh WS routes per turn, replay Gemini flex thought signatures, and add flex TTFT failover timeout ([94cbf41](https://github.com/niieani/crabex/commit/94cbf413257d3e47a2dbb5ccb69ad1e50f33df0a))
+* **proxy:** strip Codex extensions and evict 501 stored responses on plaintext HTTP routes ([8804866](https://github.com/niieani/crabex/commit/8804866dcac331718847bde7dd7253b245c7ab3f))
+* serve /usage as SPA route and enable scrolling on UsagePage ([e3be2c2](https://github.com/niieani/crabex/commit/e3be2c204d1efddb169b9b8e0e570e138584b32d))
+* **shared-login:** renew the login when upstream rejects the token early ([#10](https://github.com/niieani/crabex/issues/10)) ([d175419](https://github.com/niieani/crabex/commit/d1754195cff802dbe229ae01aa111380f77c8747))
+
 ## [1.1.0](https://github.com/niieani/crabex/compare/v1.0.0...v1.1.0) (2026-11-22)
 
 ### Features
