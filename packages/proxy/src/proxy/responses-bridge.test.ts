@@ -81,6 +81,39 @@ describe("httpPayloadFor", () => {
     expect(payload.store).toBe(false);
     expect(payload.tools).toHaveLength(3);
   });
+
+  it("strips Codex-only include and stream_options extensions when requested", () => {
+    const payload = {
+      model: "kimi-k3",
+      input: [],
+      include: ["reasoning.encrypted_content", "output.encrypted_content"],
+      stream_options: { reasoning_summary_delivery: "sequential_cutoff", include_usage: true },
+    };
+    expect(httpPayloadFor(payload)).toEqual(payload);
+    expect(httpPayloadFor(payload, { stripCodexExtensions: true })).toEqual({
+      model: "kimi-k3",
+      input: [],
+      include: ["reasoning.encrypted_content"],
+      stream_options: { include_usage: true },
+    });
+    expect(payload.include).toEqual(["reasoning.encrypted_content", "output.encrypted_content"]);
+    expect(payload.stream_options).toEqual({
+      reasoning_summary_delivery: "sequential_cutoff",
+      include_usage: true,
+    });
+
+    expect(
+      httpPayloadFor(
+        {
+          model: "kimi-k3",
+          input: [],
+          include: ["output.encrypted_content"],
+          stream_options: { reasoning_summary_delivery: "sequential_cutoff" },
+        },
+        { stripCodexExtensions: true },
+      ),
+    ).toEqual({ model: "kimi-k3", input: [] });
+  });
 });
 
 describe("rewriteBridgedEvent", () => {
@@ -103,6 +136,15 @@ describe("rewriteBridgedEvent", () => {
       }),
     ) as { response: { id: string; model: string } };
     expect(stored.response).toMatchObject({ id: "resp_1", model: "kimi-k3" });
+
+    const unstoredEvent = JSON.stringify({
+      type: "response.completed",
+      response: { id: "resp_1", model: "kimi-upstream", store: false, status: "completed" },
+    });
+    const unstored = JSON.parse(
+      rewriteBridgedEvent(unstoredEvent, "kimi-k3", { preserveResponseId: true }),
+    ) as { response: { id: string; model: string } };
+    expect(unstored.response).toMatchObject({ id: "", model: "kimi-k3" });
   });
 
   it("leaves events without a response object and non-JSON data untouched", () => {

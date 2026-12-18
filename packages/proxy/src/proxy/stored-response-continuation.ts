@@ -96,6 +96,11 @@ export class StoredResponseRegistry {
     this.entries.set(key, state);
   }
 
+  delete(key: string | undefined): void {
+    if (key === undefined) return;
+    this.entries.delete(key);
+  }
+
   flush(): Promise<void> {
     return this.entries.flush();
   }
@@ -202,6 +207,7 @@ export function completedStoredResponse(
   const response = event.response;
   if (
     !isRecord(response) ||
+    response.store === false ||
     typeof response.id !== "string" ||
     response.id.length === 0 ||
     !Array.isArray(response.output)

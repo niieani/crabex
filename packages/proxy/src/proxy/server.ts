@@ -1084,6 +1084,12 @@ async function proxyHttpRequest(
     }
 
     if (!response.ok) {
+      if (
+        response.status === 501 &&
+        typeof preparedStoredRequest?.payload.previous_response_id === "string"
+      ) {
+        storedResponses.delete(responseStateKey);
+      }
       const errorBody = await response.text();
       await recorder.record("http", "upstream_to_client", errorBody, "utf8", {
         harness,
@@ -1866,6 +1872,13 @@ async function runBridgedCreate(
   await recordRequest(routing);
 
   if (!result.response.ok || result.response.body === null) {
+    if (
+      result.response.status === 501 &&
+      typeof translatedPayload.previous_response_id === "string"
+    ) {
+      if (responseStateKey === undefined) data.storedResponse = undefined;
+      else data.storedResponses.delete(responseStateKey);
+    }
     data.bridgeAbort = undefined;
     const detail = await result.response.text();
     await queueBridgedMessage(data, wrappedErrorEvent(result.response.status, detail), origin);

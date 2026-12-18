@@ -132,6 +132,7 @@ export function prepareRoutedRequest(context: RoutedRequestContext): RoutedReque
     const forwardedPayload = httpPayloadFor(agentPayload, {
       forwardAccessPrograms: route.forwardAccessPrograms,
       storeResponses: route.bridgeResponseState === "stored",
+      stripCodexExtensions: route.handoffClass === "plaintext",
     });
     const routedAgents =
       context.routedAgents &&

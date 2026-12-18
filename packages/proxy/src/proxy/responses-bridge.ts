@@ -43,6 +43,7 @@ export function httpPayloadFor(
   options: {
     forwardAccessPrograms?: boolean;
     storeResponses?: boolean;
+    stripCodexExtensions?: boolean;
   } = {},
 ): Record<string, unknown> {
   const request = Object.fromEntries(
@@ -52,6 +53,27 @@ export function httpPayloadFor(
     }),
   );
   if (options.storeResponses === true) request.store = true;
+  if (options.stripCodexExtensions === true) {
+    if (Array.isArray(request.include)) {
+      const filtered = request.include.filter((item) => item !== "output.encrypted_content");
+      if (filtered.length !== request.include.length) {
+        if (filtered.length === 0) delete request.include;
+        else request.include = filtered;
+      }
+    }
+    if (
+      request.stream_options !== null &&
+      typeof request.stream_options === "object" &&
+      !Array.isArray(request.stream_options)
+    ) {
+      const streamOptions = request.stream_options as Record<string, unknown>;
+      if ("reasoning_summary_delivery" in streamOptions) {
+        const { reasoning_summary_delivery: _, ...rest } = streamOptions;
+        if (Object.keys(rest).length === 0) delete request.stream_options;
+        else request.stream_options = rest;
+      }
+    }
+  }
   return request;
 }
 
@@ -83,9 +105,10 @@ export function rewriteBridgedEvent(
     const event = parsed as Record<string, unknown>;
     const response = event.response;
     if (typeof response === "object" && response !== null) {
-      const r = response as { model?: unknown; id?: unknown };
+      const r = response as { model?: unknown; id?: unknown; store?: unknown };
       if (typeof r.model === "string") r.model = advertisedSlug;
-      if (typeof r.id === "string" && options.preserveResponseId !== true) r.id = "";
+      if (typeof r.id === "string" && (options.preserveResponseId !== true || r.store === false))
+        r.id = "";
     }
     return JSON.stringify(event);
   } catch {
