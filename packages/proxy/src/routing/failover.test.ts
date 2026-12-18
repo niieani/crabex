@@ -1,9 +1,16 @@
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
   backoffDelayMs,
   classifyHttpFailure,
   fetchWithFailover,
+  NATIVE_QUOTA_BREAKER_KEY,
+  observeWhamUsageBody,
+  parseUsageLimitReset,
+  shouldPreferNativeTarget,
   TargetBreakers,
 } from "./failover.ts";
 import { modelRouteFromConfig, type ModelRoute } from "./model-routes.ts";
@@ -452,5 +459,113 @@ describe("fetchWithFailover", () => {
     expect(result.response.status).toBe(502);
     expect(await result.response.text()).toContain("connection refused");
     expect(result.attempts).toHaveLength(4);
+  });
+
+  it("parses usage_limit_reached resets_at and persists quota breakers across restarts", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "crabex-breakers-"));
+    try {
+      const cachePath = join(dir, "breakers.json");
+      const nowMs = 1_700_000_000_000;
+      const resetEpochSec = 1_700_003_600;
+      const parsed = parseUsageLimitReset(
+        429,
+        { "x-codex-rate-limit-reached-type": "workspace_member_usage_limit_reached" },
+        JSON.stringify({
+          error: { type: "usage_limit_reached", resets_at: resetEpochSec },
+        }),
+        nowMs,
+      );
+      expect(parsed).toEqual({
+        isQuotaLimit: true,
+        resetsAtMs: resetEpochSec * 1000,
+        reason: "workspace_member_usage_limit_reached",
+      });
+
+      const breakers = await TargetBreakers.open(cachePath, () => nowMs);
+      breakers.openUntil(NATIVE_QUOTA_BREAKER_KEY, parsed.resetsAtMs!, parsed.reason);
+      await breakers.flush();
+
+      const reloaded = await TargetBreakers.open(cachePath, () => nowMs + 1000);
+      expect(reloaded.isOpen(NATIVE_QUOTA_BREAKER_KEY)).toBe(true);
+      expect(reloaded.openBreakerDetails()[NATIVE_QUOTA_BREAKER_KEY]).toEqual({
+        until: new Date(resetEpochSec * 1000).toISOString(),
+        reason: "workspace_member_usage_limit_reached",
+      });
+
+      // Clearing resets it
+      reloaded.clear(NATIVE_QUOTA_BREAKER_KEY);
+      await reloaded.flush();
+      expect(reloaded.isOpen(NATIVE_QUOTA_BREAKER_KEY)).toBe(false);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("observes /wham/usage to open and clear the native quota breaker", () => {
+    const nowMs = 1_700_000_000_000;
+    const breakers = new TargetBreakers(() => nowMs);
+    observeWhamUsageBody(
+      {
+        individual_limit: { limit: 100, used: 100, remaining_percent: 0, reset_at: 1_700_086_400 },
+      },
+      breakers,
+      nowMs,
+    );
+    expect(breakers.isOpen(NATIVE_QUOTA_BREAKER_KEY)).toBe(true);
+    expect(breakers.openBreakerDetails()[NATIVE_QUOTA_BREAKER_KEY]?.reason).toBe(
+      "individual_limit_reached",
+    );
+
+    // When admin increases cap or window resets, /wham/usage clears the breaker early
+    observeWhamUsageBody(
+      {
+        rate_limit: { allowed: true, limit_reached: false },
+        individual_limit: { limit: 200, used: 100, remaining_percent: 50, reset_at: 1_700_086_400 },
+      },
+      breakers,
+      nowMs,
+    );
+    expect(breakers.isOpen(NATIVE_QUOTA_BREAKER_KEY)).toBe(false);
+  });
+
+  it("checks when_advertised dynamically and respects target order and toggles", () => {
+    const nowMs = 1_700_000_000_000;
+    const breakers = new TargetBreakers(() => nowMs);
+    const tieredRoute = modelRouteFromConfig({
+      authorization_env: "OPENAI_API_KEY",
+      upstream: "https://gateway.test/openai/v1",
+      transport: "http",
+      targets: [
+        { kind: "native", when_advertised: true, label: "Enterprise" },
+        { upstream_model: "openai.gpt-6.3-astra-flex", attempts: 3, label: "Flex" },
+        { upstream_model: "openai.gpt-6.3-astra", attempts: 1, label: "Standard" },
+      ],
+      model: {
+        slug: "gpt-6.3-astra",
+        display_name: "GPT-6.3 Astra",
+        description: "Tiered route",
+        priority: 1,
+        template_slug: "gpt-6.3-astra",
+      },
+    });
+
+    // Absent from observed Enterprise /models -> skips native, routes straight to gateway
+    expect(
+      shouldPreferNativeTarget(tieredRoute, breakers, { models: [{ slug: "gpt-6.2-sol" }] })
+        .preferNative,
+    ).toBe(false);
+
+    // Present in observed Enterprise /models -> prefers native
+    expect(
+      shouldPreferNativeTarget(tieredRoute, breakers, { models: [{ slug: "gpt-6.3-astra" }] })
+        .preferNative,
+    ).toBe(true);
+
+    // Once native::quota breaker opens -> skips native, falls back to gateway
+    breakers.openUntil(NATIVE_QUOTA_BREAKER_KEY, nowMs + 60_000, "usage_limit_reached");
+    expect(
+      shouldPreferNativeTarget(tieredRoute, breakers, { models: [{ slug: "gpt-6.3-astra" }] })
+        .preferNative,
+    ).toBe(false);
   });
 });

@@ -16,6 +16,7 @@ import {
   putModelRoutes,
   refreshRouteSource,
   refreshRouteSources,
+  resetBreakers,
   resetStats,
 } from "../lib/api.ts";
 import type {
@@ -189,6 +190,29 @@ export function ModelRoutesPage() {
             Native spawn slots unavailable: {set.native_spawn_slots.unavailable_reason}
           </p>
         ) : null}
+        {openBreakers["native::quota"] === undefined ? null : (
+          <div
+            role="alert"
+            className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-danger/30 bg-danger-dim px-4 py-3 text-xs text-danger"
+          >
+            <span>
+              Native upstream quota paused until{" "}
+              {new Date(openBreakers["native::quota"]).toLocaleString()} — native-first routes are
+              failing over to configured gateway targets.
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                void resetBreakers("native::quota").then(() =>
+                  queryClient.invalidateQueries({ queryKey: ["routing-telemetry"] }),
+                );
+              }}
+              className="rounded-full border border-danger/40 px-3 py-1 text-[11px] font-semibold text-danger hover:bg-danger/10"
+            >
+              Reset &amp; probe now
+            </button>
+          </div>
+        )}
         <div className="space-y-2">
           {set.routes.length === 0 ? (
             <div className="rounded-xl border border-dashed border-line p-10 text-center text-sm text-muted">
@@ -210,6 +234,13 @@ export function ModelRoutesPage() {
                 routes={set.routes}
                 defaultBroker={proxyQuery.data?.search_broker.route ?? "gpt-6-luna"}
                 breakerUntil={breakerUntilFor(route, openBreakers)}
+                openBreakers={openBreakers}
+                upstreamSlugs={new Set(upstreamModels.map((m) => m.slug))}
+                onResetBreaker={(key) => {
+                  void resetBreakers(key).then(() =>
+                    queryClient.invalidateQueries({ queryKey: ["routing-telemetry"] }),
+                  );
+                }}
                 telemetry={telemetry.find(
                   (entry) => entry.action === "routed" && entry.routeSlug === route.model.slug,
                 )}
@@ -443,6 +474,9 @@ function RouteCard({
   routes,
   defaultBroker,
   breakerUntil,
+  openBreakers,
+  upstreamSlugs,
+  onResetBreaker,
   telemetry,
   onToggle,
   onUpdate,
@@ -460,6 +494,9 @@ function RouteCard({
   routes: ModelRouteConfig[];
   defaultBroker: string;
   breakerUntil?: string;
+  openBreakers: Record<string, string>;
+  upstreamSlugs: Set<string>;
+  onResetBreaker: (key: string) => void;
   telemetry?: RoutingTelemetry;
   onToggle: () => void;
   onUpdate: (route: ModelRouteConfig) => void;
@@ -539,12 +576,19 @@ function RouteCard({
             {route.api === "anthropic-messages" ? <Tag>Anthropic Messages</Tag> : null}
             {route.api === "gemini" ? <Tag>Gemini</Tag> : null}
             {route.upstream_model === undefined ? null : <Tag>as:{route.upstream_model}</Tag>}
-            {(route.targets ?? []).map((target) => (
-              <Tag key={target.upstream_model ?? "default"}>
-                → {target.upstream_model ?? route.model.slug}
-                {(target.attempts ?? 1) > 1 ? ` ×${target.attempts}` : ""}
-              </Tag>
-            ))}
+            {(route.targets ?? []).map((target) => {
+              const targetEnabled = target.enabled ?? true;
+              const name =
+                target.kind === "native"
+                  ? (target.label ?? "native")
+                  : (target.upstream_model ?? route.model.slug);
+              return (
+                <Tag key={`${target.kind ?? "upstream"}:${target.upstream_model ?? "default"}`}>
+                  {targetEnabled ? "→" : "×"} {name}
+                  {(target.attempts ?? 1) > 1 ? ` ×${target.attempts}` : ""}
+                </Tag>
+              );
+            })}
             <Tag>
               ${route.authorization_env}
               {envSet === undefined ? "" : envSet ? " set" : " missing"}
@@ -576,6 +620,110 @@ function RouteCard({
               {JSON.stringify(route.model.overrides, null, 2)}
             </pre>
           )}
+          {route.targets !== undefined && route.targets.length > 1 ? (
+            <div className="mt-3 rounded-lg border border-line/70 bg-canvas/50 p-3">
+              <p className="text-[11px] font-semibold text-content">Failover target order</p>
+              <div className="mt-2 space-y-1.5">
+                {route.targets.map((target, tIndex) => {
+                  const isNative = target.kind === "native";
+                  const targetEnabled = target.enabled ?? true;
+                  const targetSlug = target.upstream_model ?? route.model.slug;
+                  const notAdvertised =
+                    isNative &&
+                    target.when_advertised === true &&
+                    upstreamSlugs.size > 0 &&
+                    !upstreamSlugs.has(targetSlug);
+                  const breakerKey = isNative
+                    ? "native::quota"
+                    : `${route.model.slug}::${targetSlug}`;
+                  const pausedUntil = openBreakers[breakerKey];
+                  const moveTarget = (delta: -1 | 1) => {
+                    const next = [...(route.targets ?? [])];
+                    const swap = tIndex + delta;
+                    if (swap < 0 || swap >= next.length) return;
+                    [next[tIndex], next[swap]] = [next[swap]!, next[tIndex]!];
+                    onUpdate({ ...route, targets: next });
+                  };
+                  const toggleTarget = () => {
+                    const next = (route.targets ?? []).map((item, idx) =>
+                      idx === tIndex ? { ...item, enabled: !(item.enabled ?? true) } : item,
+                    );
+                    onUpdate({ ...route, targets: next });
+                  };
+                  return (
+                    <div
+                      key={`${target.kind ?? "upstream"}:${targetSlug}`}
+                      className={`flex flex-wrap items-center justify-between gap-2 rounded-md border px-2.5 py-1.5 text-[11px] ${
+                        targetEnabled
+                          ? "border-line/70 bg-panel"
+                          : "border-line/40 bg-panel/40 opacity-60"
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-mono text-[10px] text-muted">{tIndex + 1}.</span>
+                        <span className="font-medium text-content">
+                          {target.label ?? (isNative ? "Native (Enterprise / OAuth)" : targetSlug)}
+                        </span>
+                        {!isNative && target.label ? (
+                          <span className="font-mono text-[10px] text-muted">{targetSlug}</span>
+                        ) : null}
+                        {(target.attempts ?? 1) > 1 ? (
+                          <span className="text-[10px] text-muted">×{target.attempts}</span>
+                        ) : null}
+                        {notAdvertised ? (
+                          <span className="rounded bg-canvas px-1.5 py-0.5 text-[10px] text-muted">
+                            not in upstream /models
+                          </span>
+                        ) : null}
+                        {pausedUntil ? (
+                          <span className="inline-flex items-center gap-1.5 rounded bg-danger-dim px-1.5 py-0.5 text-[10px] text-danger">
+                            paused until {new Date(pausedUntil).toLocaleTimeString()}
+                            <button
+                              type="button"
+                              onClick={() => onResetBreaker(breakerKey)}
+                              className="underline"
+                            >
+                              Reset
+                            </button>
+                          </span>
+                        ) : null}
+                      </div>
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          aria-label={`Move target ${tIndex + 1} up`}
+                          disabled={pending || tIndex === 0}
+                          onClick={() => moveTarget(-1)}
+                          className="rounded p-1 text-muted hover:bg-canvas hover:text-ink disabled:opacity-30"
+                        >
+                          <ArrowUp size={12} />
+                        </button>
+                        <button
+                          type="button"
+                          aria-label={`Move target ${tIndex + 1} down`}
+                          disabled={pending || tIndex === (route.targets?.length ?? 1) - 1}
+                          onClick={() => moveTarget(1)}
+                          className="rounded p-1 text-muted hover:bg-canvas hover:text-ink disabled:opacity-30"
+                        >
+                          <ArrowDown size={12} />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={pending}
+                          onClick={toggleTarget}
+                          className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                            targetEnabled ? "bg-accent-dim text-accent" : "bg-canvas text-muted"
+                          }`}
+                        >
+                          {targetEnabled ? "On" : "Off"}
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          ) : null}
           {route.source === undefined ? null : (
             <p className="mt-2 text-[11px] text-muted">
               Synced from route source <span className="font-mono">{route.source}</span>. Enable,

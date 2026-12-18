@@ -28,10 +28,18 @@ export interface AdvertisedModelConfig {
 }
 
 export interface RouteTargetConfig {
+  /** "upstream" (default) routes to route.upstream; "native" passes through to the default upstream with client OAuth headers. */
+  kind?: "upstream" | "native";
   /** Model name sent to the upstream; defaults to the advertised slug. */
   upstream_model?: string;
   /** Attempts for this target before moving to the next one; default 1. */
   attempts?: number;
+  /** Whether this target is active; default true. */
+  enabled?: boolean;
+  /** For "native" targets: only attempt when the slug is advertised in the observed upstream /models list. */
+  when_advertised?: boolean;
+  /** Optional human-readable label (e.g. "Enterprise", "Flex", "Standard"). */
+  label?: string;
 }
 
 export interface RouteBreakerConfig {
@@ -109,9 +117,15 @@ export interface ModelAdjustment {
   overrides: Record<string, unknown>;
 }
 
+export interface SourceTargetOverride {
+  id: string;
+  enabled?: boolean;
+}
+
 export interface SourceRouteOverride {
   enabled?: boolean;
   priority?: number;
+  targets?: SourceTargetOverride[];
 }
 
 export interface ModelRouteSetData {
@@ -134,8 +148,20 @@ export interface AdvertisedModel {
 }
 
 export interface RouteTarget {
+  kind: "upstream" | "native";
   upstreamModel?: string;
   attempts: number;
+  enabled: boolean;
+  whenAdvertised: boolean;
+  label?: string;
+}
+
+export function routeTargetId(
+  target: { kind?: "upstream" | "native"; upstream_model?: string; upstreamModel?: string },
+  routeSlug: string,
+): string {
+  if (target.kind === "native") return "native";
+  return target.upstream_model ?? target.upstreamModel ?? routeSlug;
 }
 
 export interface RouteRetryPolicy {
@@ -234,8 +260,12 @@ export function modelRouteFromConfig(config: ModelRouteConfig): ModelRoute {
     upstream: new URL(config.upstream),
     ...(config.upstream_model === undefined ? {} : { upstreamModel: config.upstream_model }),
     targets: (config.targets ?? [{ upstream_model: config.upstream_model }]).map((target) => ({
+      kind: target.kind ?? "upstream",
       ...(target.upstream_model === undefined ? {} : { upstreamModel: target.upstream_model }),
       attempts: target.attempts ?? 1,
+      enabled: target.enabled ?? true,
+      whenAdvertised: target.when_advertised === true,
+      ...(target.label === undefined ? {} : { label: target.label }),
     })),
     retry: {
       onStatus: config.retry?.on_status ?? [...DEFAULT_RETRY_ON_STATUS],
@@ -366,7 +396,7 @@ function sourceOverridesConfig(value: unknown): Record<string, SourceRouteOverri
       throw new Error(`source_overrides["${slug}"] must be an object`);
     }
     for (const key of Object.keys(entry)) {
-      if (key !== "enabled" && key !== "priority") {
+      if (key !== "enabled" && key !== "priority" && key !== "targets") {
         throw new Error(`source_overrides["${slug}"].${key} is unknown`);
       }
     }
@@ -379,10 +409,32 @@ function sourceOverridesConfig(value: unknown): Record<string, SourceRouteOverri
     ) {
       throw new Error(`source_overrides["${slug}"].priority must be a finite number`);
     }
-    if (entry.enabled !== undefined || entry.priority !== undefined) {
+    let targets: SourceTargetOverride[] | undefined;
+    if (entry.targets !== undefined) {
+      if (!Array.isArray(entry.targets)) {
+        throw new Error(`source_overrides["${slug}"].targets must be an array`);
+      }
+      targets = entry.targets.map((item, index) => {
+        if (!isRecord(item)) {
+          throw new Error(`source_overrides["${slug}"].targets[${index}] must be an object`);
+        }
+        const id = nonEmptyString(item.id, `source_overrides["${slug}"].targets[${index}].id`);
+        if (item.enabled !== undefined && typeof item.enabled !== "boolean") {
+          throw new Error(
+            `source_overrides["${slug}"].targets[${index}].enabled must be a boolean`,
+          );
+        }
+        return {
+          id,
+          ...(item.enabled === undefined ? {} : { enabled: item.enabled }),
+        };
+      });
+    }
+    if (entry.enabled !== undefined || entry.priority !== undefined || targets !== undefined) {
       result[slug] = {
         ...(entry.enabled === undefined ? {} : { enabled: entry.enabled }),
         ...(entry.priority === undefined ? {} : { priority: entry.priority }),
+        ...(targets === undefined ? {} : { targets }),
       };
     }
   }
@@ -528,7 +580,7 @@ function routeConfig(value: unknown, source: string): ModelRouteConfig {
         : nonEmptyString(value.upstream_model, `${source}.upstream_model`),
     ...(value.targets === undefined
       ? {}
-      : { targets: targetsConfig(value.targets, `${source}.targets`) }),
+      : { targets: targetsConfig(value.targets, `${source}.targets`, api ?? "responses") }),
     ...(value.retry === undefined ? {} : { retry: retryConfig(value.retry, `${source}.retry`) }),
     ...(transport === undefined ? {} : { transport }),
     ...(bridgeResponseState === undefined ? {} : { bridge_response_state: bridgeResponseState }),
@@ -550,7 +602,11 @@ function requireResponsesTranslationBridge(
   }
 }
 
-function targetsConfig(value: unknown, source: string): RouteTargetConfig[] {
+function targetsConfig(
+  value: unknown,
+  source: string,
+  api: "responses" | "anthropic-messages" | "gemini" = "responses",
+): RouteTargetConfig[] {
   if (!Array.isArray(value) || value.length === 0) {
     throw new Error(`${source} must be a non-empty array`);
   }
@@ -559,6 +615,13 @@ function targetsConfig(value: unknown, source: string): RouteTargetConfig[] {
     if (!isRecord(target)) {
       throw new Error(`${targetSource} must be an object`);
     }
+    const kind = target.kind;
+    if (kind !== undefined && kind !== "upstream" && kind !== "native") {
+      throw new Error(`${targetSource}.kind must be "upstream" or "native"`);
+    }
+    if (kind === "native" && api !== "responses") {
+      throw new Error(`${targetSource}.kind "native" is only supported on OpenAI Responses routes`);
+    }
     const attempts = target.attempts;
     if (
       attempts !== undefined &&
@@ -566,13 +629,32 @@ function targetsConfig(value: unknown, source: string): RouteTargetConfig[] {
     ) {
       throw new Error(`${targetSource}.attempts must be a positive integer`);
     }
+    if (target.enabled !== undefined && typeof target.enabled !== "boolean") {
+      throw new Error(`${targetSource}.enabled must be a boolean`);
+    }
+    if (target.when_advertised !== undefined && typeof target.when_advertised !== "boolean") {
+      throw new Error(`${targetSource}.when_advertised must be a boolean`);
+    }
+    if (target.when_advertised === true && kind !== "native") {
+      throw new Error(`${targetSource}.when_advertised requires kind: "native"`);
+    }
+    if (
+      target.label !== undefined &&
+      (typeof target.label !== "string" || target.label.trim().length === 0)
+    ) {
+      throw new Error(`${targetSource}.label must be a non-empty string`);
+    }
     return {
+      ...(kind === undefined ? {} : { kind }),
       ...(target.upstream_model === undefined
         ? {}
         : {
             upstream_model: nonEmptyString(target.upstream_model, `${targetSource}.upstream_model`),
           }),
       ...(attempts === undefined ? {} : { attempts }),
+      ...(target.enabled === undefined ? {} : { enabled: target.enabled }),
+      ...(target.when_advertised === undefined ? {} : { when_advertised: target.when_advertised }),
+      ...(target.label === undefined ? {} : { label: target.label }),
     };
   });
 }

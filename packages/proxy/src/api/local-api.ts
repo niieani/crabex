@@ -67,7 +67,11 @@ export function createLocalApi(options: {
   sharedLogin?: (request: Request, peer: string | undefined) => Promise<Response | undefined>;
   upstreamCache: UpstreamCacheStore;
   modelCatalog?: ModelCatalogStore;
-  breakers?: { openBreakers(): Record<string, string> };
+  breakers?: {
+    openBreakers(): Record<string, string>;
+    openBreakerDetails?: () => Record<string, { until: string; reason?: string }>;
+    clear?: (key?: string) => boolean;
+  };
   stats?: StatsStore;
   requests?: LiveRequestStore;
 }): LocalApi {
@@ -177,6 +181,35 @@ export function createLocalApi(options: {
             telemetry: options.stats?.routingTelemetry() ?? [],
             breakers: options.breakers?.openBreakers() ?? {},
           });
+        }
+        if (url.pathname === `${API_PREFIX}/breakers` && request.method === "GET") {
+          const details =
+            options.breakers?.openBreakerDetails?.() ??
+            Object.fromEntries(
+              Object.entries(options.breakers?.openBreakers() ?? {}).map(([k, until]) => [
+                k,
+                { until },
+              ]),
+            );
+          return json({ breakers: details });
+        }
+        if (url.pathname === `${API_PREFIX}/breakers/reset` && request.method === "POST") {
+          let key: string | undefined;
+          const text = await request.text();
+          if (text.trim().length > 0) {
+            const parsed = JSON.parse(text) as Record<string, unknown>;
+            if (typeof parsed.key === "string" && parsed.key.length > 0) key = parsed.key;
+          }
+          options.breakers?.clear?.(key);
+          const details =
+            options.breakers?.openBreakerDetails?.() ??
+            Object.fromEntries(
+              Object.entries(options.breakers?.openBreakers() ?? {}).map(([k, until]) => [
+                k,
+                { until },
+              ]),
+            );
+          return json({ breakers: details });
         }
         if (url.pathname === `${API_PREFIX}/live-requests` && request.method === "GET") {
           return json(options.requests?.snapshot() ?? { active: [], recent: [] });

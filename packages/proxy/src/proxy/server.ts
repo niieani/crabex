@@ -40,8 +40,18 @@ import {
   RouteUnavailable,
   type ModelAdjustment,
   type ModelRoute,
+  type RouteTarget,
 } from "../routing/model-routes.ts";
-import { fetchWithFailover, TargetBreakers, type FailoverEvent } from "../routing/failover.ts";
+import {
+  breakerKey,
+  fetchWithFailover,
+  NATIVE_QUOTA_BREAKER_KEY,
+  observeWhamUsageBody,
+  parseUsageLimitReset,
+  shouldPreferNativeTarget,
+  TargetBreakers,
+  type FailoverEvent,
+} from "../routing/failover.ts";
 import {
   applyRouteToolPolicy,
   ToolPolicyError,
@@ -167,6 +177,19 @@ interface BridgeContext {
   search: string;
   baseHeaders: Record<string, string>;
   breakers: TargetBreakers;
+  upstreamCache?: UpstreamCacheStore;
+}
+
+interface PendingNativeFailover {
+  route: ModelRoute;
+  inspected: { payload: Record<string, unknown>; model: string };
+  rawMessage: string | ArrayBuffer | Uint8Array;
+  encoding: "utf8" | "base64";
+  processed: ReturnType<typeof processClientPayload>;
+  sourceFamily?: string;
+  targetFamily?: string;
+  agentScope?: string;
+  nativeTarget: RouteTarget;
 }
 
 interface SocketData {
@@ -201,6 +224,7 @@ interface SocketData {
   loadedTools: LoadedToolRegistry;
   routedAgentRegistry: RoutedAgentRegistry;
   nativeRoutedAgents?: NativeRoutedAgentsBridge;
+  pendingNativeFailover?: PendingNativeFailover;
 }
 
 export async function startReverseProxy(options: ReverseProxyOptions): Promise<RunningProxy> {
@@ -379,6 +403,7 @@ export async function startReverseProxy(options: ReverseProxyOptions): Promise<R
           routedAgentRegistry,
           anthropicKey,
           options.proxyConfigSource,
+          upstreamCache,
         );
       }
       return proxyHttpRequest(
@@ -490,10 +515,39 @@ export async function startReverseProxy(options: ReverseProxyOptions): Promise<R
             }
             const liveInspected = inspectResponseModel(processed.value);
             if (liveInspected !== undefined) {
-              const route =
+              const matchedRoute =
                 data.bridge === undefined
                   ? undefined
                   : modelRouteFor(data.bridge.routes, liveInspected.model);
+              const nativeDecision =
+                matchedRoute !== undefined && data.bridge !== undefined
+                  ? shouldPreferNativeTarget(
+                      matchedRoute,
+                      data.bridge.breakers,
+                      data.bridge.upstreamCache?.get().models?.body,
+                    )
+                  : undefined;
+              const route = nativeDecision?.preferNative ? undefined : matchedRoute;
+              if (
+                matchedRoute !== undefined &&
+                nativeDecision?.preferNative &&
+                nativeDecision.hasUpstreamFallback &&
+                nativeDecision.nativeTarget !== undefined
+              ) {
+                data.pendingNativeFailover = {
+                  route: matchedRoute,
+                  inspected: liveInspected,
+                  rawMessage: message,
+                  encoding,
+                  processed,
+                  sourceFamily: historySourceFamily,
+                  targetFamily,
+                  agentScope,
+                  nativeTarget: nativeDecision.nativeTarget,
+                };
+              } else {
+                data.pendingNativeFailover = undefined;
+              }
               data.activeRequestId = data.liveRequests.start({
                 transport: "websocket",
                 requestedModel: liveInspected.model,
@@ -704,7 +758,7 @@ async function proxyHttpRequest(
     let brokerRoute: ModelRoute | undefined;
     let nativeRoutedAgents: NativeRoutedAgentsBridge | undefined;
     let nativeStreamRequested = false;
-    const routedRequest = (() => {
+    const matchedRoute = (() => {
       if (routes.length === 0 || !isResponsesRequest(request.method, requestUrl.pathname)) {
         return undefined;
       }
@@ -712,6 +766,58 @@ async function proxyHttpRequest(
       const route = inspected === undefined ? undefined : modelRouteFor(routes, inspected.model);
       return inspected === undefined || route === undefined ? undefined : { inspected, route };
     })();
+    const nativeHttpDecision =
+      matchedRoute === undefined
+        ? undefined
+        : shouldPreferNativeTarget(matchedRoute.route, breakers, upstreamCache?.get().models?.body);
+    let routedRequest =
+      matchedRoute !== undefined && !nativeHttpDecision?.preferNative ? matchedRoute : undefined;
+    let nativeHttpFallbackResponse: Response | undefined;
+    if (
+      matchedRoute !== undefined &&
+      nativeHttpDecision?.preferNative &&
+      nativeHttpDecision.hasUpstreamFallback
+    ) {
+      const nativeCandidate = await fetch(target, {
+        method: request.method,
+        headers,
+        body: request.method === "GET" || request.method === "HEAD" ? undefined : outbound,
+        redirect: "manual",
+        decompress: false,
+      });
+      if (
+        !nativeCandidate.ok &&
+        (nativeCandidate.status === 429 ||
+          nativeCandidate.status === 403 ||
+          nativeCandidate.status === 404 ||
+          nativeCandidate.status === 410 ||
+          nativeCandidate.status >= 500)
+      ) {
+        const errorText = await nativeCandidate.text();
+        const quota = parseUsageLimitReset(
+          nativeCandidate.status,
+          nativeCandidate.headers,
+          errorText,
+        );
+        if (quota.isQuotaLimit && quota.resetsAtMs !== undefined) {
+          breakers.openUntil(NATIVE_QUOTA_BREAKER_KEY, quota.resetsAtMs, quota.reason);
+        } else if (
+          nativeHttpDecision.nativeTarget !== undefined &&
+          (nativeCandidate.status === 403 ||
+            nativeCandidate.status === 404 ||
+            nativeCandidate.status === 410)
+        ) {
+          breakers.openUntil(
+            breakerKey(matchedRoute.route, nativeHttpDecision.nativeTarget),
+            Date.now() + matchedRoute.route.retry.breaker.cooldownMs,
+            `HTTP ${nativeCandidate.status}`,
+          );
+        }
+        routedRequest = matchedRoute;
+      } else {
+        nativeHttpFallbackResponse = nativeCandidate;
+      }
+    }
     const passthroughTarget = routedRequest === undefined ? target : undefined;
     const inspectedAgent = isResponsesRequest(request.method, requestUrl.pathname)
       ? inspectResponseModel(processed.value)
@@ -860,13 +966,14 @@ async function proxyHttpRequest(
 
     const response =
       routedRequest === undefined
-        ? await fetch(target, {
+        ? (nativeHttpFallbackResponse ??
+          (await fetch(target, {
             method: request.method,
             headers,
             body: request.method === "GET" || request.method === "HEAD" ? undefined : outbound,
             redirect: "manual",
             decompress: false,
-          })
+          })))
         : await fetchWithFailover({
             route: routedRequest.route,
             signal: request.signal,
@@ -1112,6 +1219,9 @@ async function proxyHttpRequest(
     if (isConfigBundleRequest(requestUrl.pathname)) {
       return await observePassthrough(downstream, upstreamCache);
     }
+    if (isWhamUsageRequest(request.method, requestUrl.pathname)) {
+      return await observeWhamUsageResponse(downstream, breakers);
+    }
     return downstream;
   } catch (error) {
     if (liveRequestId !== undefined) {
@@ -1268,6 +1378,7 @@ async function upgradeWebSocket(
   routedAgentRegistry: RoutedAgentRegistry,
   anthropicKey: Uint8Array,
   proxyConfigSource?: Pick<ProxyConfigStore, "get">,
+  upstreamCache?: UpstreamCacheStore,
 ): Promise<Response | undefined> {
   try {
     const requestUrl = new URL(request.url);
@@ -1295,10 +1406,23 @@ async function upgradeWebSocket(
 
     if (lazyRouting) {
       const defaultTarget = webSocketTarget(targetUrl(upstreamOrigin, request.url));
-      data.bridge = { routes, search: requestUrl.search, baseHeaders, breakers };
+      data.bridge = {
+        routes,
+        search: requestUrl.search,
+        baseHeaders,
+        breakers,
+        upstreamCache,
+      };
       data.connectUpstream = async (firstValue) => {
         const inspected = inspectResponseModel(firstValue);
-        const route = inspected === undefined ? undefined : modelRouteFor(routes, inspected.model);
+        const matched =
+          inspected === undefined ? undefined : modelRouteFor(routes, inspected.model);
+        const route =
+          matched !== undefined &&
+          shouldPreferNativeTarget(matched, breakers, upstreamCache?.get().models?.body)
+            .preferNative
+            ? undefined
+            : matched;
         const target =
           route === undefined
             ? defaultTarget
@@ -1372,6 +1496,63 @@ function queueUpstreamMessage(data: SocketData, event: MessageEvent): void {
   data.upstreamToClient = data.upstreamToClient
     .then(async () => {
       const original = await websocketMessage(event.data);
+      if (typeof original === "string" && data.upstreamOrigin?.kind === "chatgpt-websocket") {
+        try {
+          const parsed = JSON.parse(original) as Record<string, unknown>;
+          if (parsed.type === "error") {
+            const status = typeof parsed.status === "number" ? parsed.status : 429;
+            const quota = parseUsageLimitReset(
+              status,
+              typeof parsed.headers === "object" && parsed.headers !== null
+                ? (parsed.headers as Record<string, string | undefined>)
+                : undefined,
+              parsed,
+            );
+            if (quota.isQuotaLimit && quota.resetsAtMs !== undefined) {
+              data.bridge?.breakers.openUntil(
+                NATIVE_QUOTA_BREAKER_KEY,
+                quota.resetsAtMs,
+                quota.reason,
+              );
+              if (data.pendingNativeFailover !== undefined) {
+                const failover = data.pendingNativeFailover;
+                data.pendingNativeFailover = undefined;
+                if (data.activeRequestId !== undefined) {
+                  data.liveRequests.finish(data.activeRequestId, {
+                    state: "failed",
+                    status,
+                    detail: `Native quota reached (${quota.reason ?? "usage_limit_reached"}); failing over to upstream`,
+                  });
+                }
+                data.clientToUpstream = data.clientToUpstream
+                  .then(() =>
+                    runBridgedCreate(
+                      data,
+                      failover.route,
+                      failover.inspected,
+                      failover.rawMessage,
+                      failover.encoding,
+                      failover.processed,
+                      failover.sourceFamily,
+                      failover.targetFamily,
+                      failover.agentScope,
+                    ),
+                  )
+                  .catch(() => closePair(data, 1011, "native failover failed"));
+                return;
+              }
+            }
+          } else if (
+            parsed.type === "response.created" ||
+            parsed.type === "response.output_text.delta" ||
+            parsed.type === "response.completed"
+          ) {
+            data.pendingNativeFailover = undefined;
+          }
+        } catch {
+          // non-JSON or unrelated WS frame
+        }
+      }
       const message =
         typeof original === "string" && data.nativeRoutedAgents !== undefined
           ? data.nativeRoutedAgents.event(original)
@@ -1418,6 +1599,12 @@ function matchBridgeRoute(
   if (inspected === undefined) return undefined;
   const route = modelRouteFor(bridge.routes, inspected.model);
   if (route === undefined || route.transport !== "http") return undefined;
+  const decision = shouldPreferNativeTarget(
+    route,
+    bridge.breakers,
+    bridge.upstreamCache?.get().models?.body,
+  );
+  if (decision.preferNative) return undefined;
   return { route, inspected };
 }
 
@@ -1825,6 +2012,30 @@ async function observePassthrough(
     statusText: response.statusText,
     headers: response.headers,
   });
+}
+
+async function observeWhamUsageResponse(
+  response: Response,
+  breakers: TargetBreakers,
+): Promise<Response> {
+  if (!response.ok) return response;
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  try {
+    const encoding = response.headers.get("content-encoding")?.toLowerCase() ?? "identity";
+    const body: unknown = JSON.parse(new TextDecoder().decode(await decodeBody(bytes, encoding)));
+    observeWhamUsageBody(body, breakers);
+  } catch {
+    // observation is best-effort; pass the response through untouched
+  }
+  return new Response(bytes, {
+    status: response.status,
+    statusText: response.statusText,
+    headers: response.headers,
+  });
+}
+
+function isWhamUsageRequest(method: string, pathname: string): boolean {
+  return method === "GET" && pathname.endsWith("/wham/usage");
 }
 
 function targetUrl(upstreamOrigin: URL, requestUrl: string): URL {

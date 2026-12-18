@@ -4,10 +4,13 @@ import { dirname } from "node:path";
 
 import {
   parseModelRouteSet,
+  routeTargetId,
   type ModelAdjustment,
   type ModelRouteConfig,
   type ModelRouteSetData,
+  type RouteTargetConfig,
   type SourceRouteOverride,
+  type SourceTargetOverride,
 } from "../routing/model-routes.ts";
 import type { ModelRouteStore } from "./model-route-store.ts";
 import type { RouteSourceConfig } from "./proxy-config-store.ts";
@@ -556,9 +559,14 @@ export function resolveEffectiveModelRouteSet(
       if (localSlugs.has(slug) || seenSourceSlugs.has(slug)) continue;
       seenSourceSlugs.add(slug);
       const override = overrides[slug];
+      const overriddenTargets =
+        override?.targets !== undefined && route.targets !== undefined
+          ? applyTargetOverrides(route.targets, override.targets, slug)
+          : undefined;
       const effectiveRoute: EffectiveModelRouteConfig = {
         ...structuredClone(route),
         ...(override?.enabled === undefined ? {} : { enabled: override.enabled }),
+        ...(overriddenTargets === undefined ? {} : { targets: overriddenTargets }),
         model: {
           ...structuredClone(route.model),
           ...(override?.priority === undefined ? {} : { priority: override.priority }),
@@ -689,7 +697,19 @@ export function splitLocalModelRouteUpdate(
         delete entry.priority;
       }
     }
-    if (entry.enabled === undefined && entry.priority === undefined) {
+    if (Array.isArray(item.targets) && raw.targets !== undefined) {
+      const targetDiff = diffTargetOverrides(item.targets, raw.targets, slug);
+      if (targetDiff !== undefined) {
+        entry.targets = targetDiff;
+      } else {
+        delete entry.targets;
+      }
+    }
+    if (
+      entry.enabled === undefined &&
+      entry.priority === undefined &&
+      entry.targets === undefined
+    ) {
       delete nextOverrides[slug];
     } else {
       nextOverrides[slug] = entry;
@@ -734,6 +754,70 @@ export function createEffectiveModelRouteStore(
     get: () => resolveEffectiveModelRouteSet(local.get(), sources?.snapshots() ?? []),
     replace: (set) => local.replace(set),
   };
+}
+
+function applyTargetOverrides(
+  rawTargets: readonly RouteTargetConfig[],
+  overrides: readonly SourceTargetOverride[],
+  slug: string,
+): RouteTargetConfig[] {
+  const byId = new Map<string, RouteTargetConfig>();
+  for (const target of rawTargets) {
+    byId.set(routeTargetId(target, slug), structuredClone(target));
+  }
+  const result: RouteTargetConfig[] = [];
+  const used = new Set<string>();
+  for (const item of overrides) {
+    const base = byId.get(item.id);
+    if (!base || used.has(item.id)) continue;
+    used.add(item.id);
+    result.push({
+      ...base,
+      ...(item.enabled === undefined ? {} : { enabled: item.enabled }),
+    });
+  }
+  for (const target of rawTargets) {
+    const id = routeTargetId(target, slug);
+    if (!used.has(id)) {
+      result.push(structuredClone(target));
+    }
+  }
+  return result;
+}
+
+function diffTargetOverrides(
+  incoming: readonly unknown[],
+  rawTargets: readonly RouteTargetConfig[],
+  slug: string,
+): SourceTargetOverride[] | undefined {
+  const rawById = new Map<string, RouteTargetConfig>();
+  const rawOrder: string[] = [];
+  for (const target of rawTargets) {
+    const id = routeTargetId(target, slug);
+    rawById.set(id, target);
+    rawOrder.push(id);
+  }
+  const next: SourceTargetOverride[] = [];
+  const seen = new Set<string>();
+  for (const item of incoming) {
+    if (typeof item !== "object" || item === null || Array.isArray(item)) continue;
+    const rec = item as Record<string, unknown>;
+    const kind = rec.kind === "native" ? "native" : "upstream";
+    const upstreamModel = typeof rec.upstream_model === "string" ? rec.upstream_model : undefined;
+    const id = routeTargetId({ kind, upstream_model: upstreamModel }, slug);
+    const raw = rawById.get(id);
+    if (!raw || seen.has(id)) continue;
+    seen.add(id);
+    const enabled = typeof rec.enabled === "boolean" ? rec.enabled : (raw.enabled ?? true);
+    next.push({ id, enabled });
+  }
+  if (next.length === 0) return undefined;
+  const orderChanged =
+    next.length !== rawOrder.length || next.some((item, idx) => item.id !== rawOrder[idx]);
+  const enabledChanged = next.some(
+    (item) => item.enabled !== (rawById.get(item.id)?.enabled ?? true),
+  );
+  return orderChanged || enabledChanged ? next : undefined;
 }
 
 function errorMessage(error: unknown): string {

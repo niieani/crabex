@@ -18,6 +18,14 @@ import type {
 
 const API = "/__crabex/api";
 
+export async function resetBreakers(key?: string): Promise<void> {
+  await request(`${API}/breakers/reset`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(key ? { key } : {}),
+  });
+}
+
 export async function getProxyConfig(): Promise<ProxyConfigState> {
   return (await (await request(`${API}/proxy-config`)).json()) as ProxyConfigState;
 }

@@ -173,7 +173,15 @@ describe("modelRouteFromConfig", () => {
       },
       upstream: new URL("http://127.0.0.1:8317/v1"),
       upstreamModel: "kimi-k3",
-      targets: [{ upstreamModel: "kimi-k3", attempts: 1 }],
+      targets: [
+        {
+          kind: "upstream",
+          upstreamModel: "kimi-k3",
+          attempts: 1,
+          enabled: true,
+          whenAdvertised: false,
+        },
+      ],
       retry: {
         onStatus: [429, 500, 502, 503, 504],
         backoffMs: [250, 1000],
@@ -409,8 +417,20 @@ describe("modelRouteFromConfig", () => {
     });
 
     expect(route.targets).toEqual([
-      { upstreamModel: "openai.gpt-6-astra-flex", attempts: 3 },
-      { upstreamModel: "openai.gpt-6-astra", attempts: 1 },
+      {
+        kind: "upstream",
+        upstreamModel: "openai.gpt-6-astra-flex",
+        attempts: 3,
+        enabled: true,
+        whenAdvertised: false,
+      },
+      {
+        kind: "upstream",
+        upstreamModel: "openai.gpt-6-astra",
+        attempts: 1,
+        enabled: true,
+        whenAdvertised: false,
+      },
     ]);
     expect(route.retry).toEqual({
       onStatus: [429],

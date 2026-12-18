@@ -233,8 +233,12 @@ export interface AdvertisedModelConfig {
 }
 
 export interface RouteTargetConfig {
+  kind?: "upstream" | "native";
   upstream_model?: string;
   attempts?: number;
+  enabled?: boolean;
+  when_advertised?: boolean;
+  label?: string;
 }
 
 export interface RouteRetryConfig {
@@ -307,6 +311,7 @@ export interface ModelRouteConfig {
 export interface SourceRouteOverride {
   enabled?: boolean;
   priority?: number;
+  targets?: { id: string; enabled?: boolean }[];
 }
 
 export interface RouteSourceStatus {

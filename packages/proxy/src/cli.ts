@@ -170,7 +170,9 @@ async function main(): Promise<void> {
     { path: options.snapshotCachePath },
   );
   await snapshotRepository.load();
-  const targetBreakers = new TargetBreakers();
+  const targetBreakers = await TargetBreakers.open(
+    join(dirname(options.upstreamCachePath), "target-breakers-cache.json"),
+  );
   const liveRequests = new LiveRequestStore();
   const host = options.host === "0.0.0.0" || options.host === "::" ? "127.0.0.1" : options.host;
   const proxyOrigin = `${options.tlsDirectory ? "https" : "http"}://${host === "::1" ? "[::1]" : host}:${options.port}`;

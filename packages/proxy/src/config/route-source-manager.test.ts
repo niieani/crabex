@@ -11,6 +11,7 @@ import {
   RouteSourceDisabledError,
   RouteSourceNotFoundError,
   splitLocalModelRouteUpdate,
+  type RouteSourceSnapshot,
 } from "./route-source-manager.ts";
 
 function makeRoute(
@@ -373,5 +374,86 @@ describe("effective route resolution and non-destructive split", () => {
         "synced-1": { priority: 3 },
       },
     });
+  });
+
+  it("persists and reapplies target order and per-target toggles in source_overrides", () => {
+    const tieredRoute: ModelRouteConfig = {
+      authorization_env: "TEST_KEY",
+      upstream: "https://gateway.example/openai/v1",
+      transport: "http",
+      targets: [
+        { kind: "native", when_advertised: true, label: "Enterprise" },
+        { upstream_model: "openai.gpt-6.2-sol-flex", attempts: 3, label: "Flex" },
+        { upstream_model: "openai.gpt-6.2-sol", attempts: 1, label: "Standard" },
+      ],
+      model: {
+        slug: "gpt-6.2-sol",
+        display_name: "GPT-6.2 Sol",
+        description: "Tiered Sol",
+        priority: 1,
+        template_slug: "gpt-6.2-sol",
+      },
+    };
+    const snapshots: RouteSourceSnapshot[] = [
+      {
+        sourceId: "catalog",
+        fetchedAt: "2026-12-17T00:00:00.000Z",
+        data: { routes: [tieredRoute], adjustments: [], fixture_pins: [] },
+      },
+    ];
+    const currentLocal: ModelRouteSetData = { routes: [], adjustments: [], fixture_pins: [] };
+
+    // User reorders Flex first and disables Native
+    const nextLocal = splitLocalModelRouteUpdate(
+      {
+        version: 1,
+        routes: [
+          {
+            ...tieredRoute,
+            source: "catalog",
+            targets: [
+              {
+                upstream_model: "openai.gpt-6.2-sol-flex",
+                attempts: 3,
+                enabled: true,
+                label: "Flex",
+              },
+              {
+                upstream_model: "openai.gpt-6.2-sol",
+                attempts: 1,
+                enabled: true,
+                label: "Standard",
+              },
+              { kind: "native", when_advertised: true, enabled: false, label: "Enterprise" },
+            ],
+          },
+        ],
+      },
+      currentLocal,
+      snapshots,
+    );
+
+    expect(nextLocal.source_overrides).toEqual({
+      "gpt-6.2-sol": {
+        targets: [
+          { id: "openai.gpt-6.2-sol-flex", enabled: true },
+          { id: "openai.gpt-6.2-sol", enabled: true },
+          { id: "native", enabled: false },
+        ],
+      },
+    });
+
+    const effective = resolveEffectiveModelRouteSet(nextLocal, snapshots);
+    expect(
+      effective.routes[0]?.targets?.map((t) => [
+        t.kind ?? "upstream",
+        t.upstream_model,
+        t.enabled ?? true,
+      ]),
+    ).toEqual([
+      ["upstream", "openai.gpt-6.2-sol-flex", true],
+      ["upstream", "openai.gpt-6.2-sol", true],
+      ["native", undefined, false],
+    ]);
   });
 });
