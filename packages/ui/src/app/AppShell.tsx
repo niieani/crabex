@@ -1,5 +1,13 @@
 import { Link, Outlet } from "@tanstack/react-router";
-import { Activity, ArrowRightLeft, Boxes, Cable, Layers3, SlidersHorizontal } from "lucide-react";
+import {
+  Activity,
+  ArrowRightLeft,
+  BarChart3,
+  Boxes,
+  Cable,
+  Layers3,
+  SlidersHorizontal,
+} from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 import { getProxyConfig } from "../lib/api.ts";
 
@@ -7,6 +15,7 @@ const navigation = [
   { to: "/routes", label: "Model routes", icon: ArrowRightLeft },
   { to: "/", label: "Captures", icon: Layers3 },
   { to: "/requests", label: "Live traffic", icon: Activity },
+  { to: "/usage", label: "Usage & cost", icon: BarChart3 },
   { to: "/transformations", label: "Transformations", icon: SlidersHorizontal },
   { to: "/config-bundle", label: "Advanced", icon: Boxes },
   { to: "/setup", label: "Connection", icon: Cable },

@@ -7,6 +7,7 @@ import { ModelRoutesPage } from "./pages/ModelRoutesPage.tsx";
 import { LiveRequestsPage } from "./pages/LiveRequestsPage.tsx";
 import { SetupPage } from "./pages/SetupPage.tsx";
 import { TransformationsPage } from "./pages/TransformationsPage.tsx";
+import { UsagePage } from "./pages/UsagePage.tsx";
 
 const rootRoute = createRootRoute({ component: AppShell });
 const catalogRoute = createRoute({
@@ -32,6 +33,11 @@ const liveRequestsRoute = createRoute({
   path: "/requests",
   component: LiveRequestsPage,
 });
+const usageRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/usage",
+  component: UsagePage,
+});
 const configBundleRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/config-bundle",
@@ -48,6 +54,7 @@ const routeTree = rootRoute.addChildren([
   transformationsRoute,
   modelRoutesRoute,
   liveRequestsRoute,
+  usageRoute,
   configBundleRoute,
   setupRoute,
 ]);

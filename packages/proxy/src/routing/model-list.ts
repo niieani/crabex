@@ -160,8 +160,22 @@ export function transformModels(
       model.supports_search_tool = false;
       model.web_search_tool_type = "text";
       model.supports_image_detail_original = false;
-      model.additional_speed_tiers = [];
-      model.service_tiers = [];
+      const hasFlexPair =
+        isGemini &&
+        route.targets.some((t) => t.enabled && t.upstreamModel?.endsWith("-flex") === true) &&
+        route.targets.some(
+          (t) => t.enabled && t.kind !== "native" && !(t.upstreamModel ?? "").endsWith("-flex"),
+        );
+      model.additional_speed_tiers = hasFlexPair ? ["fast"] : [];
+      model.service_tiers = hasFlexPair
+        ? [
+            {
+              id: "priority",
+              name: "Fast",
+              description: "Skip flex, use standard tier",
+            },
+          ]
+        : [];
       model.available_access_programs = { cyber: [] };
       model.availability_nux = null;
       model.max_context_window = route.model.overrides.context_window ?? defaultContextWindow;

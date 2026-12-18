@@ -27,6 +27,17 @@ export interface AdvertisedModelConfig {
   template_replacements?: { find: string; replace: string }[];
 }
 
+export interface RoutePricingConfig {
+  /** USD per 1M uncached input tokens. */
+  input?: number;
+  /** USD per 1M output tokens. */
+  output?: number;
+  /** USD per 1M cached input tokens. */
+  cache_read?: number;
+  /** USD per 1M cache-write tokens. */
+  cache_write?: number;
+}
+
 export interface RouteTargetConfig {
   /** "upstream" (default) routes to route.upstream; "native" passes through to the default upstream with client OAuth headers. */
   kind?: "upstream" | "native";
@@ -38,8 +49,12 @@ export interface RouteTargetConfig {
   enabled?: boolean;
   /** For "native" targets: only attempt when the slug is advertised in the observed upstream /models list. */
   when_advertised?: boolean;
+  /** For "native" targets: strip Codex's service_tier (e.g. "priority"/"fast") before forwarding to native upstream. */
+  strip_service_tier?: boolean;
   /** Optional human-readable label (e.g. "Enterprise", "Flex", "Standard"). */
   label?: string;
+  /** Optional USD per 1M token pricing metadata for usage cost estimates. */
+  pricing?: RoutePricingConfig;
 }
 
 export interface RouteBreakerConfig {
@@ -94,6 +109,8 @@ export interface ModelRouteConfig {
   model: AdvertisedModelConfig;
   upstream: string;
   upstream_model?: string;
+  /** Optional USD per 1M token pricing metadata for single-target routes. */
+  pricing?: RoutePricingConfig;
   /** Ordered failover targets; mutually exclusive with upstream_model. */
   targets?: RouteTargetConfig[];
   retry?: RouteRetryConfig;
@@ -153,7 +170,9 @@ export interface RouteTarget {
   attempts: number;
   enabled: boolean;
   whenAdvertised: boolean;
+  stripServiceTier: boolean;
   label?: string;
+  pricing?: RoutePricingConfig;
 }
 
 export function routeTargetId(
@@ -259,13 +278,22 @@ export function modelRouteFromConfig(config: ModelRouteConfig): ModelRoute {
     },
     upstream: new URL(config.upstream),
     ...(config.upstream_model === undefined ? {} : { upstreamModel: config.upstream_model }),
-    targets: (config.targets ?? [{ upstream_model: config.upstream_model }]).map((target) => ({
+    targets: (
+      config.targets ?? [
+        {
+          upstream_model: config.upstream_model,
+          ...(config.pricing === undefined ? {} : { pricing: config.pricing }),
+        },
+      ]
+    ).map((target) => ({
       kind: target.kind ?? "upstream",
       ...(target.upstream_model === undefined ? {} : { upstreamModel: target.upstream_model }),
       attempts: target.attempts ?? 1,
       enabled: target.enabled ?? true,
       whenAdvertised: target.when_advertised === true,
+      stripServiceTier: target.strip_service_tier === true,
       ...(target.label === undefined ? {} : { label: target.label }),
+      ...(target.pricing === undefined ? {} : { pricing: target.pricing }),
     })),
     retry: {
       onStatus: config.retry?.on_status ?? [...DEFAULT_RETRY_ON_STATUS],
@@ -578,6 +606,9 @@ function routeConfig(value: unknown, source: string): ModelRouteConfig {
       value.upstream_model === undefined
         ? undefined
         : nonEmptyString(value.upstream_model, `${source}.upstream_model`),
+    ...(value.pricing === undefined
+      ? {}
+      : { pricing: pricingConfig(value.pricing, `${source}.pricing`) }),
     ...(value.targets === undefined
       ? {}
       : { targets: targetsConfig(value.targets, `${source}.targets`, api ?? "responses") }),
@@ -638,12 +669,22 @@ function targetsConfig(
     if (target.when_advertised === true && kind !== "native") {
       throw new Error(`${targetSource}.when_advertised requires kind: "native"`);
     }
+    if (target.strip_service_tier !== undefined && typeof target.strip_service_tier !== "boolean") {
+      throw new Error(`${targetSource}.strip_service_tier must be a boolean`);
+    }
+    if (target.strip_service_tier === true && kind !== "native") {
+      throw new Error(`${targetSource}.strip_service_tier requires kind: "native"`);
+    }
     if (
       target.label !== undefined &&
       (typeof target.label !== "string" || target.label.trim().length === 0)
     ) {
       throw new Error(`${targetSource}.label must be a non-empty string`);
     }
+    const pricing =
+      target.pricing === undefined
+        ? undefined
+        : pricingConfig(target.pricing, `${targetSource}.pricing`);
     return {
       ...(kind === undefined ? {} : { kind }),
       ...(target.upstream_model === undefined
@@ -654,9 +695,30 @@ function targetsConfig(
       ...(attempts === undefined ? {} : { attempts }),
       ...(target.enabled === undefined ? {} : { enabled: target.enabled }),
       ...(target.when_advertised === undefined ? {} : { when_advertised: target.when_advertised }),
+      ...(target.strip_service_tier === undefined
+        ? {}
+        : { strip_service_tier: target.strip_service_tier }),
       ...(target.label === undefined ? {} : { label: target.label }),
+      ...(pricing === undefined ? {} : { pricing }),
     };
   });
+}
+
+function pricingConfig(value: unknown, source: string): RoutePricingConfig {
+  if (!isRecord(value)) {
+    throw new Error(`${source} must be an object`);
+  }
+  const result: RoutePricingConfig = {};
+  for (const key of ["input", "output", "cache_read", "cache_write"] as const) {
+    const raw = value[key];
+    if (raw !== undefined) {
+      if (typeof raw !== "number" || !Number.isFinite(raw) || raw < 0) {
+        throw new Error(`${source}.${key} must be a non-negative finite number`);
+      }
+      result[key] = raw;
+    }
+  }
+  return result;
 }
 
 function retryConfig(value: unknown, source: string): RouteRetryConfig {

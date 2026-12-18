@@ -616,9 +616,13 @@ export async function startReverseProxy(options: ReverseProxyOptions): Promise<R
                       )
                     : undefined;
                 const translated = nativeBridge?.request(sanitized) ?? sanitized;
+                const finalNativePayload =
+                  nativeDecision?.nativeTarget?.stripServiceTier && isFastServiceTier(translated)
+                    ? stripServiceTierFromPayload(translated)
+                    : translated;
                 data.nativeRoutedAgents = nativeBridge;
-                if (translated !== liveInspected.payload) {
-                  outbound = JSON.stringify(translated);
+                if (finalNativePayload !== liveInspected.payload) {
+                  outbound = JSON.stringify(finalNativePayload);
                   captureEffectivePayload = outbound;
                 }
               }
@@ -778,10 +782,15 @@ async function proxyHttpRequest(
       nativeHttpDecision?.preferNative &&
       nativeHttpDecision.hasUpstreamFallback
     ) {
+      const nativeBody =
+        nativeHttpDecision.nativeTarget?.stripServiceTier &&
+        isFastServiceTier(matchedRoute.inspected.payload)
+          ? JSON.stringify(stripServiceTierFromPayload(matchedRoute.inspected.payload))
+          : outbound;
       const nativeCandidate = await fetch(target, {
         method: request.method,
         headers,
-        body: request.method === "GET" || request.method === "HEAD" ? undefined : outbound,
+        body: request.method === "GET" || request.method === "HEAD" ? undefined : nativeBody,
         redirect: "manual",
         decompress: false,
       });
@@ -1020,7 +1029,9 @@ async function proxyHttpRequest(
                     )
                   : undefined,
             breakers,
-            preferFlexTargets: proxyConfigSource?.get().prefer_flex_targets ?? true,
+            preferFlexTargets:
+              (proxyConfigSource?.get().prefer_flex_targets ?? true) &&
+              !isFastServiceTier(routedRequest.inspected.payload),
             onEvent:
               liveRequestId === undefined
                 ? undefined
@@ -1035,7 +1046,9 @@ async function proxyHttpRequest(
                 method: request.method,
                 headers,
                 body: JSON.stringify({
-                  ...translatedPayload,
+                  ...(isFastServiceTier(translatedPayload)
+                    ? stripServiceTierFromPayload(translatedPayload!)
+                    : translatedPayload),
                   model: routeTarget.upstreamModel ?? routedRequest.route.model.slug,
                 }),
                 redirect: "manual",
@@ -1812,7 +1825,9 @@ async function runBridgedCreate(
             )
           : undefined,
     breakers: bridge.breakers,
-    preferFlexTargets: data.proxyConfigSource?.get().prefer_flex_targets ?? true,
+    preferFlexTargets:
+      (data.proxyConfigSource?.get().prefer_flex_targets ?? true) &&
+      !isFastServiceTier(inspected.payload),
     onEvent: (event) => updateLiveRequestFromFailover(data.liveRequests, liveRequestId, event),
     requestFor: (target) => ({
       url: responseTargetUrl(route, bridge.search, target.upstreamModel),
@@ -1824,7 +1839,9 @@ async function runBridgedCreate(
           accept: "text/event-stream",
         },
         body: JSON.stringify({
-          ...translatedPayload,
+          ...(isFastServiceTier(translatedPayload)
+            ? stripServiceTierFromPayload(translatedPayload)
+            : translatedPayload),
           model: target.upstreamModel ?? route.model.slug,
           stream: true,
         }),
@@ -2034,6 +2051,17 @@ async function observeWhamUsageResponse(
     statusText: response.statusText,
     headers: response.headers,
   });
+}
+
+function isFastServiceTier(payload: Record<string, unknown> | undefined): boolean {
+  return payload?.service_tier === "priority" || payload?.service_tier === "fast";
+}
+
+function stripServiceTierFromPayload(payload: Record<string, unknown>): Record<string, unknown> {
+  if (!Object.hasOwn(payload, "service_tier")) return payload;
+  const next = { ...payload };
+  delete next.service_tier;
+  return next;
 }
 
 function isWhamUsageRequest(method: string, pathname: string): boolean {

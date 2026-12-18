@@ -974,6 +974,27 @@ function UpstreamModelCard({
           </div>
         </div>
         <div className="flex shrink-0 items-center gap-2">
+          <button
+            type="button"
+            disabled={pending}
+            onClick={() => {
+              const hidden = effective.visibility === "hide";
+              onSave({
+                slug: model.slug,
+                overrides: {
+                  ...adjustment?.overrides,
+                  visibility: hidden ? "list" : "hide",
+                },
+              });
+            }}
+            className={`rounded-full px-2.5 py-1 text-[10px] font-semibold ${
+              effective.visibility === "hide"
+                ? "bg-danger-dim text-danger"
+                : "bg-canvas text-muted hover:text-ink"
+            }`}
+          >
+            {effective.visibility === "hide" ? "Hidden from picker" : "Hide from picker"}
+          </button>
           {fixtureModel === undefined ? null : (
             <button
               type="button"

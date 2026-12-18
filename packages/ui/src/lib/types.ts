@@ -232,13 +232,22 @@ export interface AdvertisedModelConfig {
   template_replacements?: { find: string; replace: string }[];
 }
 
+export interface RoutePricingConfig {
+  input?: number;
+  output?: number;
+  cache_read?: number;
+  cache_write?: number;
+}
+
 export interface RouteTargetConfig {
   kind?: "upstream" | "native";
   upstream_model?: string;
   attempts?: number;
   enabled?: boolean;
   when_advertised?: boolean;
+  strip_service_tier?: boolean;
   label?: string;
+  pricing?: RoutePricingConfig;
 }
 
 export interface RouteRetryConfig {
@@ -287,6 +296,7 @@ export interface ModelRouteConfig {
   model: AdvertisedModelConfig;
   upstream: string;
   upstream_model?: string;
+  pricing?: RoutePricingConfig;
   targets?: RouteTargetConfig[];
   retry?: RouteRetryConfig;
   transport?: "http" | "ws";
@@ -388,6 +398,20 @@ export interface CodexConfigState {
   exists: boolean;
   parseError?: string;
   toggles: CodexConfigToggle[];
+}
+
+export interface ModelUsageEntry {
+  model: string;
+  routeSlug?: string;
+  responses: number;
+  inputTokens: number;
+  cachedTokens: number;
+  outputTokens: number;
+  reasoningTokens: number;
+}
+
+export interface UsageLedgerResponse {
+  days: Record<string, Record<string, ModelUsageEntry>>;
 }
 
 export interface ProxyConfigState {

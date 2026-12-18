@@ -14,9 +14,14 @@ import type {
   TransformationSet,
   TransformationTelemetry,
   UpstreamCacheState,
+  UsageLedgerResponse,
 } from "./types.ts";
 
 const API = "/__crabex/api";
+
+export async function getUsage(): Promise<UsageLedgerResponse> {
+  return (await (await request(`${API}/usage`)).json()) as UsageLedgerResponse;
+}
 
 export async function resetBreakers(key?: string): Promise<void> {
   await request(`${API}/breakers/reset`, {

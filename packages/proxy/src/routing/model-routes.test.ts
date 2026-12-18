@@ -180,6 +180,7 @@ describe("modelRouteFromConfig", () => {
           attempts: 1,
           enabled: true,
           whenAdvertised: false,
+          stripServiceTier: false,
         },
       ],
       retry: {
@@ -423,6 +424,7 @@ describe("modelRouteFromConfig", () => {
         attempts: 3,
         enabled: true,
         whenAdvertised: false,
+        stripServiceTier: false,
       },
       {
         kind: "upstream",
@@ -430,6 +432,7 @@ describe("modelRouteFromConfig", () => {
         attempts: 1,
         enabled: true,
         whenAdvertised: false,
+        stripServiceTier: false,
       },
     ]);
     expect(route.retry).toEqual({
