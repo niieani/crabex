@@ -6,7 +6,7 @@ import type { ModelRouteConfig, ModelUsageEntry, RoutePricingConfig } from "../l
 
 type RangeKey = "1d" | "7d" | "30d" | "all";
 type MetricKey = "responses" | "tokens" | "cost";
-type UsageTier = "enterprise" | "flex" | "standard";
+type UsageTier = "native" | "flex" | "standard";
 
 interface AggregatedModelUsage {
   key: string;
@@ -23,18 +23,18 @@ interface AggregatedModelUsage {
 }
 
 const TIER_META: Record<UsageTier, { label: string; colorClass: string; badgeClass: string }> = {
-  enterprise: {
-    label: "Enterprise (Native)",
+  native: {
+    label: "Native",
     colorClass: "bg-accent",
     badgeClass: "bg-accent-dim text-accent",
   },
   flex: {
-    label: "Gateway Flex",
+    label: "Routed Flex",
     colorClass: "bg-sky-500",
     badgeClass: "bg-sky-500/15 text-sky-400",
   },
   standard: {
-    label: "Gateway Standard",
+    label: "Routed Standard",
     colorClass: "bg-amber-500",
     badgeClass: "bg-amber-500/15 text-amber-400",
   },
@@ -94,7 +94,7 @@ export function UsagePage() {
 
     const models: AggregatedModelUsage[] = [];
     const tierTotals: Record<UsageTier, { responses: number; tokens: number; costUsd: number }> = {
-      enterprise: { responses: 0, tokens: 0, costUsd: 0 },
+      native: { responses: 0, tokens: 0, costUsd: 0 },
       flex: { responses: 0, tokens: 0, costUsd: 0 },
       standard: { responses: 0, tokens: 0, costUsd: 0 },
     };
@@ -108,7 +108,7 @@ export function UsagePage() {
 
     for (const item of byModel.values()) {
       const pricing = lookupPricing(pricingIndex, item.model, item.routeSlug);
-      if (item.tier !== "enterprise" && pricing !== undefined) {
+      if (item.tier !== "native" && pricing !== undefined) {
         item.costUsd = computeCostUsd(item, pricing);
         totalCostUsd += item.costUsd;
         tierTotals[item.tier].costUsd += item.costUsd;
@@ -138,14 +138,14 @@ export function UsagePage() {
 
   const tierTotalValue =
     metric === "cost"
-      ? summary.tierTotals.enterprise.costUsd +
+      ? summary.tierTotals.native.costUsd +
         summary.tierTotals.flex.costUsd +
         summary.tierTotals.standard.costUsd
       : metric === "tokens"
-        ? summary.tierTotals.enterprise.tokens +
+        ? summary.tierTotals.native.tokens +
           summary.tierTotals.flex.tokens +
           summary.tierTotals.standard.tokens
-        : summary.tierTotals.enterprise.responses +
+        : summary.tierTotals.native.responses +
           summary.tierTotals.flex.responses +
           summary.tierTotals.standard.responses;
 
@@ -159,8 +159,8 @@ export function UsagePage() {
             <p className="section-label">Telemetry</p>
             <h1 className="mt-2 text-2xl font-semibold tracking-tight">Usage &amp; cost</h1>
             <p className="mt-2 max-w-xl text-sm leading-6 text-muted">
-              Persisted daily usage across Enterprise (native), AI Gateway Flex, and AI Gateway
-              Standard tiers, with cost estimates from route pricing metadata.
+              Persisted daily usage across Native, Routed Flex, and Routed Standard tiers, with
+              retroactive cost estimates from route pricing metadata.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -222,9 +222,9 @@ export function UsagePage() {
             value={summary.cacheHitRate === null ? "—" : `${summary.cacheHitRate}%`}
           />
           <StatCard
-            label="Est. gateway cost"
+            label="Est. routed cost"
             value={summary.hasPricing ? formatUsd(summary.totalCostUsd) : "—"}
-            hint="Enterprise native excluded"
+            hint="Native requests excluded"
           />
         </div>
 
@@ -233,7 +233,7 @@ export function UsagePage() {
             <div>
               <p className="section-label">Tier split</p>
               <h2 className="mt-1 text-sm font-semibold">
-                Enterprise vs. Gateway Flex vs. Gateway Standard
+                Native vs. Routed Flex vs. Routed Standard
               </h2>
             </div>
             <span className="text-xs text-muted">100% stacked by {metric}</span>
@@ -244,7 +244,7 @@ export function UsagePage() {
           ) : (
             <>
               <div className="mt-4 flex h-4 w-full overflow-hidden rounded-full bg-canvas">
-                {(["enterprise", "flex", "standard"] as const).map((tier) => {
+                {(["native", "flex", "standard"] as const).map((tier) => {
                   const value =
                     metric === "cost"
                       ? summary.tierTotals[tier].costUsd
@@ -264,7 +264,7 @@ export function UsagePage() {
                 })}
               </div>
               <div className="mt-4 grid gap-3 sm:grid-cols-3">
-                {(["enterprise", "flex", "standard"] as const).map((tier) => {
+                {(["native", "flex", "standard"] as const).map((tier) => {
                   const bucket = summary.tierTotals[tier];
                   const value =
                     metric === "cost"
@@ -286,7 +286,7 @@ export function UsagePage() {
                       </div>
                       <p className="mt-1.5 font-mono text-[11px] text-muted">
                         {bucket.responses.toLocaleString()} resp · {formatTokens(bucket.tokens)} tok
-                        {tier !== "enterprise" && bucket.costUsd > 0
+                        {tier !== "native" && bucket.costUsd > 0
                           ? ` · ${formatUsd(bucket.costUsd)}`
                           : ""}
                       </p>
@@ -371,7 +371,7 @@ function StatCard({ label, value, hint }: { label: string; value: string; hint?:
 }
 
 function classifyUsageTier(entry: ModelUsageEntry): UsageTier {
-  if (!entry.routeSlug) return "enterprise";
+  if (!entry.routeSlug) return "native";
   return entry.model.endsWith("-flex") ? "flex" : "standard";
 }
 
