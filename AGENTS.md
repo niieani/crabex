@@ -32,6 +32,7 @@ release. Add a tool name to select part of the graph. For example, run
 - Codex source is cloned on this machine; pull latest main and inspect it before relying on Codex docs.
 - Tests need Bun-native APIs: run `vp run test`, not bare `vp test`.
 - Monorepo packages: `packages/proxy` (Bun CLI/server) and `packages/ui` (React/Tailwind UI).
+- Adding a UI page: register its path in `packages/proxy/src/api/web-ui.ts` (`PAGES`) so browser reloads don't fall through to the upstream reverse proxy, and wrap full-page views in `h-full overflow-y-auto` inside `.app-main`.
 - Renamed from agent-context-trimmer: startup migrations and the upgrade checklist are in `docs/upgrading.md`; no legacy aliases are kept.
 
 ## Local infrastructure
