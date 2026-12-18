@@ -5,6 +5,7 @@ const PAGES = new Set([
   "/transformations",
   "/routes",
   "/requests",
+  "/usage",
   "/config-bundle",
   "/setup",
 ]);

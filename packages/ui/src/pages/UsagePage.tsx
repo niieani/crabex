@@ -152,207 +152,210 @@ export function UsagePage() {
   const maxModelValue = Math.max(1, ...summary.models.map((item) => metricValue(item, metric)));
 
   return (
-    <div className="mx-auto max-w-5xl p-6">
-      <div className="flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <p className="section-label">Telemetry</p>
-          <h1 className="mt-2 text-2xl font-semibold tracking-tight">Usage &amp; cost</h1>
-          <p className="mt-2 max-w-xl text-sm leading-6 text-muted">
-            Persisted daily usage across Enterprise (native), AI Gateway Flex, and AI Gateway
-            Standard tiers, with cost estimates from route pricing metadata.
+    <div className="h-full overflow-y-auto">
+      <div className="mx-auto max-w-5xl p-6">
+        <div className="flex flex-wrap items-end justify-between gap-4">
+          <div>
+            <p className="section-label">Telemetry</p>
+            <h1 className="mt-2 text-2xl font-semibold tracking-tight">Usage &amp; cost</h1>
+            <p className="mt-2 max-w-xl text-sm leading-6 text-muted">
+              Persisted daily usage across Enterprise (native), AI Gateway Flex, and AI Gateway
+              Standard tiers, with cost estimates from route pricing metadata.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="inline-flex rounded-lg border border-line bg-panel p-0.5 text-xs">
+              {(
+                [
+                  ["1d", "Today"],
+                  ["7d", "7d"],
+                  ["30d", "30d"],
+                  ["all", "All"],
+                ] as const
+              ).map(([key, label]) => (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => setRange(key)}
+                  className={`rounded-md px-2.5 py-1 font-medium ${
+                    range === key ? "bg-accent-dim text-accent" : "text-muted hover:text-ink"
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            <div className="inline-flex rounded-lg border border-line bg-panel p-0.5 text-xs">
+              {(
+                [
+                  ["responses", "Responses"],
+                  ["tokens", "Tokens"],
+                  ["cost", "Est. Cost"],
+                ] as const
+              ).map(([key, label]) => (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => setMetric(key)}
+                  className={`rounded-md px-2.5 py-1 font-medium ${
+                    metric === key ? "bg-accent-dim text-accent" : "text-muted hover:text-ink"
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        {usageQuery.isError ? (
+          <p role="alert" className="mt-6 rounded-lg bg-danger-dim px-3 py-2 text-xs text-danger">
+            Could not load usage ledger: {usageQuery.error.message}
           </p>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="inline-flex rounded-lg border border-line bg-panel p-0.5 text-xs">
-            {(
-              [
-                ["1d", "Today"],
-                ["7d", "7d"],
-                ["30d", "30d"],
-                ["all", "All"],
-              ] as const
-            ).map(([key, label]) => (
-              <button
-                key={key}
-                type="button"
-                onClick={() => setRange(key)}
-                className={`rounded-md px-2.5 py-1 font-medium ${
-                  range === key ? "bg-accent-dim text-accent" : "text-muted hover:text-ink"
-                }`}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-          <div className="inline-flex rounded-lg border border-line bg-panel p-0.5 text-xs">
-            {(
-              [
-                ["responses", "Responses"],
-                ["tokens", "Tokens"],
-                ["cost", "Est. Cost"],
-              ] as const
-            ).map(([key, label]) => (
-              <button
-                key={key}
-                type="button"
-                onClick={() => setMetric(key)}
-                className={`rounded-md px-2.5 py-1 font-medium ${
-                  metric === key ? "bg-accent-dim text-accent" : "text-muted hover:text-ink"
-                }`}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-        </div>
-      </div>
+        ) : null}
 
-      {usageQuery.isError ? (
-        <p role="alert" className="mt-6 rounded-lg bg-danger-dim px-3 py-2 text-xs text-danger">
-          Could not load usage ledger: {usageQuery.error.message}
-        </p>
-      ) : null}
-
-      <div className="mt-6 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-        <StatCard label="Responses" value={summary.totalResponses.toLocaleString()} />
-        <StatCard label="Total tokens" value={formatTokens(summary.totalTokens)} />
-        <StatCard
-          label="Prompt cache hit"
-          value={summary.cacheHitRate === null ? "—" : `${summary.cacheHitRate}%`}
-        />
-        <StatCard
-          label="Est. gateway cost"
-          value={summary.hasPricing ? formatUsd(summary.totalCostUsd) : "—"}
-          hint="Enterprise native excluded"
-        />
-      </div>
-
-      <section className="mt-6 rounded-xl border border-line bg-panel p-5">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <p className="section-label">Tier split</p>
-            <h2 className="mt-1 text-sm font-semibold">
-              Enterprise vs. Gateway Flex vs. Gateway Standard
-            </h2>
-          </div>
-          <span className="text-xs text-muted">100% stacked by {metric}</span>
+        <div className="mt-6 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          <StatCard label="Responses" value={summary.totalResponses.toLocaleString()} />
+          <StatCard label="Total tokens" value={formatTokens(summary.totalTokens)} />
+          <StatCard
+            label="Prompt cache hit"
+            value={summary.cacheHitRate === null ? "—" : `${summary.cacheHitRate}%`}
+          />
+          <StatCard
+            label="Est. gateway cost"
+            value={summary.hasPricing ? formatUsd(summary.totalCostUsd) : "—"}
+            hint="Enterprise native excluded"
+          />
         </div>
 
-        {tierTotalValue === 0 ? (
-          <p className="mt-4 text-xs text-muted">No usage recorded in this time range.</p>
-        ) : (
-          <>
-            <div className="mt-4 flex h-4 w-full overflow-hidden rounded-full bg-canvas">
-              {(["enterprise", "flex", "standard"] as const).map((tier) => {
-                const value =
-                  metric === "cost"
-                    ? summary.tierTotals[tier].costUsd
-                    : metric === "tokens"
-                      ? summary.tierTotals[tier].tokens
-                      : summary.tierTotals[tier].responses;
-                const pct = tierTotalValue > 0 ? (value / tierTotalValue) * 100 : 0;
-                if (pct <= 0) return null;
-                return (
-                  <div
-                    key={tier}
-                    style={{ width: `${pct}%` }}
-                    title={`${TIER_META[tier].label}: ${pct.toFixed(1)}%`}
-                    className={`${TIER_META[tier].colorClass} transition-all`}
-                  />
-                );
-              })}
+        <section className="mt-6 rounded-xl border border-line bg-panel p-5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <p className="section-label">Tier split</p>
+              <h2 className="mt-1 text-sm font-semibold">
+                Enterprise vs. Gateway Flex vs. Gateway Standard
+              </h2>
             </div>
-            <div className="mt-4 grid gap-3 sm:grid-cols-3">
-              {(["enterprise", "flex", "standard"] as const).map((tier) => {
-                const bucket = summary.tierTotals[tier];
-                const value =
-                  metric === "cost"
-                    ? bucket.costUsd
-                    : metric === "tokens"
-                      ? bucket.tokens
-                      : bucket.responses;
-                const pct = tierTotalValue > 0 ? (value / tierTotalValue) * 100 : 0;
-                return (
-                  <div key={tier} className="rounded-lg border border-line/70 bg-canvas/50 p-3">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="inline-flex items-center gap-2 text-xs font-medium">
-                        <span
-                          className={`h-2.5 w-2.5 rounded-full ${TIER_META[tier].colorClass}`}
-                        />
-                        {TIER_META[tier].label}
-                      </span>
-                      <span className="font-mono text-xs font-semibold">{pct.toFixed(1)}%</span>
-                    </div>
-                    <p className="mt-1.5 font-mono text-[11px] text-muted">
-                      {bucket.responses.toLocaleString()} resp · {formatTokens(bucket.tokens)} tok
-                      {tier !== "enterprise" && bucket.costUsd > 0
-                        ? ` · ${formatUsd(bucket.costUsd)}`
-                        : ""}
-                    </p>
-                  </div>
-                );
-              })}
-            </div>
-          </>
-        )}
-      </section>
-
-      <section className="mt-6 rounded-xl border border-line bg-panel p-5">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <p className="section-label">Models</p>
-            <h2 className="mt-1 text-sm font-semibold">Most used models</h2>
+            <span className="text-xs text-muted">100% stacked by {metric}</span>
           </div>
-          <span className="text-xs text-muted">{summary.models.length} model(s)</span>
-        </div>
 
-        {summary.models.length === 0 ? (
-          <p className="mt-4 text-xs text-muted">No model usage recorded in this time range.</p>
-        ) : (
-          <div className="mt-4 space-y-3">
-            {summary.models.map((item) => {
-              const value = metricValue(item, metric);
-              const widthPct = Math.max(2, (value / maxModelValue) * 100);
-              const cachePct =
-                item.inputTokens > 0
-                  ? Math.round((item.cachedTokens / item.inputTokens) * 100)
-                  : null;
-              return (
-                <div key={item.key} className="space-y-1">
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                    <div className="flex items-center gap-2">
-                      <span className="font-mono font-semibold text-content">{item.model}</span>
-                      <span
-                        className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${TIER_META[item.tier].badgeClass}`}
-                      >
-                        {TIER_META[item.tier].label}
-                      </span>
-                    </div>
-                    <div className="flex flex-wrap items-center gap-3 font-mono text-[11px] text-muted">
-                      <span>{item.responses.toLocaleString()} resp</span>
-                      <span>
-                        {formatTokens(item.inputTokens)} in / {formatTokens(item.outputTokens)} out
-                      </span>
-                      {cachePct === null ? null : <span>{cachePct}% cached</span>}
-                      {item.costUsd === null ? null : (
-                        <span className="font-semibold text-content">
-                          {formatUsd(item.costUsd)}
-                        </span>
-                      )}
-                    </div>
-                  </div>
-                  <div className="h-2 w-full overflow-hidden rounded-full bg-canvas">
+          {tierTotalValue === 0 ? (
+            <p className="mt-4 text-xs text-muted">No usage recorded in this time range.</p>
+          ) : (
+            <>
+              <div className="mt-4 flex h-4 w-full overflow-hidden rounded-full bg-canvas">
+                {(["enterprise", "flex", "standard"] as const).map((tier) => {
+                  const value =
+                    metric === "cost"
+                      ? summary.tierTotals[tier].costUsd
+                      : metric === "tokens"
+                        ? summary.tierTotals[tier].tokens
+                        : summary.tierTotals[tier].responses;
+                  const pct = tierTotalValue > 0 ? (value / tierTotalValue) * 100 : 0;
+                  if (pct <= 0) return null;
+                  return (
                     <div
-                      style={{ width: `${widthPct}%` }}
-                      className={`h-full rounded-full ${TIER_META[item.tier].colorClass}`}
+                      key={tier}
+                      style={{ width: `${pct}%` }}
+                      title={`${TIER_META[tier].label}: ${pct.toFixed(1)}%`}
+                      className={`${TIER_META[tier].colorClass} transition-all`}
                     />
-                  </div>
-                </div>
-              );
-            })}
+                  );
+                })}
+              </div>
+              <div className="mt-4 grid gap-3 sm:grid-cols-3">
+                {(["enterprise", "flex", "standard"] as const).map((tier) => {
+                  const bucket = summary.tierTotals[tier];
+                  const value =
+                    metric === "cost"
+                      ? bucket.costUsd
+                      : metric === "tokens"
+                        ? bucket.tokens
+                        : bucket.responses;
+                  const pct = tierTotalValue > 0 ? (value / tierTotalValue) * 100 : 0;
+                  return (
+                    <div key={tier} className="rounded-lg border border-line/70 bg-canvas/50 p-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="inline-flex items-center gap-2 text-xs font-medium">
+                          <span
+                            className={`h-2.5 w-2.5 rounded-full ${TIER_META[tier].colorClass}`}
+                          />
+                          {TIER_META[tier].label}
+                        </span>
+                        <span className="font-mono text-xs font-semibold">{pct.toFixed(1)}%</span>
+                      </div>
+                      <p className="mt-1.5 font-mono text-[11px] text-muted">
+                        {bucket.responses.toLocaleString()} resp · {formatTokens(bucket.tokens)} tok
+                        {tier !== "enterprise" && bucket.costUsd > 0
+                          ? ` · ${formatUsd(bucket.costUsd)}`
+                          : ""}
+                      </p>
+                    </div>
+                  );
+                })}
+              </div>
+            </>
+          )}
+        </section>
+
+        <section className="mt-6 rounded-xl border border-line bg-panel p-5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <p className="section-label">Models</p>
+              <h2 className="mt-1 text-sm font-semibold">Most used models</h2>
+            </div>
+            <span className="text-xs text-muted">{summary.models.length} model(s)</span>
           </div>
-        )}
-      </section>
+
+          {summary.models.length === 0 ? (
+            <p className="mt-4 text-xs text-muted">No model usage recorded in this time range.</p>
+          ) : (
+            <div className="mt-4 space-y-3">
+              {summary.models.map((item) => {
+                const value = metricValue(item, metric);
+                const widthPct = Math.max(2, (value / maxModelValue) * 100);
+                const cachePct =
+                  item.inputTokens > 0
+                    ? Math.round((item.cachedTokens / item.inputTokens) * 100)
+                    : null;
+                return (
+                  <div key={item.key} className="space-y-1">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <div className="flex items-center gap-2">
+                        <span className="font-mono font-semibold text-content">{item.model}</span>
+                        <span
+                          className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${TIER_META[item.tier].badgeClass}`}
+                        >
+                          {TIER_META[item.tier].label}
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-3 font-mono text-[11px] text-muted">
+                        <span>{item.responses.toLocaleString()} resp</span>
+                        <span>
+                          {formatTokens(item.inputTokens)} in / {formatTokens(item.outputTokens)}{" "}
+                          out
+                        </span>
+                        {cachePct === null ? null : <span>{cachePct}% cached</span>}
+                        {item.costUsd === null ? null : (
+                          <span className="font-semibold text-content">
+                            {formatUsd(item.costUsd)}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                    <div className="h-2 w-full overflow-hidden rounded-full bg-canvas">
+                      <div
+                        style={{ width: `${widthPct}%` }}
+                        className={`h-full rounded-full ${TIER_META[item.tier].colorClass}`}
+                      />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+      </div>
     </div>
   );
 }
