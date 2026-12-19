@@ -4,6 +4,11 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      npm_tag:
+        description: Existing release tag to publish to npm only
+        type: string
+        default: ""
 
 permissions:
   contents: write
@@ -16,6 +21,7 @@ concurrency:
 
 jobs:
   verify:
+    if: ${{ !inputs.npm_tag }}
     uses: ./.github/workflows/ci.yml
 
   release_please:
@@ -81,4 +87,13 @@ jobs:
     uses: ./.github/workflows/release-publish.yml
     with:
       tag: ${{ needs.release_please.outputs.tag_name }}
+    secrets: inherit
+
+  publish_npm_retry:
+    if: github.event_name == 'workflow_dispatch' && inputs.npm_tag != ''
+    # Keep the same npm trusted publisher identity as automatic releases.
+    uses: ./.github/workflows/release-publish.yml
+    with:
+      tag: ${{ inputs.npm_tag }}
+      npm_only: true
     secrets: inherit

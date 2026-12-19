@@ -11,6 +11,10 @@ on:
         description: Publish to npm (disable when only repairing release assets or the tap)
         default: true
         type: boolean
+      npm_only:
+        description: Publish the existing GitHub release archive to npm
+        default: false
+        type: boolean
     secrets:
       OP_SERVICE_ACCOUNT_TOKEN:
         required: true
@@ -24,11 +28,6 @@ on:
         description: Also publish to npm (requires a trusted publisher for this workflow)
         default: false
         type: boolean
-      npm_only:
-        description: Publish the existing GitHub release archive to npm
-        default: false
-        type: boolean
-
 permissions:
   contents: write
   id-token: write
