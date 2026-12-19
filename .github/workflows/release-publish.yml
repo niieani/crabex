@@ -24,6 +24,10 @@ on:
         description: Also publish to npm (requires a trusted publisher for this workflow)
         default: false
         type: boolean
+      npm_only:
+        description: Publish the existing GitHub release archive to npm
+        default: false
+        type: boolean
 
 permissions:
   contents: write
@@ -35,6 +39,7 @@ concurrency:
 
 jobs:
   package:
+    if: ${{ !inputs.npm_only }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -109,10 +114,10 @@ jobs:
       - name: Upload immutable release assets
         working-directory: release
         run: |
-          gh release view "$TAG" >/dev/null
+          existing_assets=$(gh release view "$TAG" --json assets --jq '.assets[].name')
           mkdir existing
           for asset in "$ARCHIVE" checksums.txt; do
-            if gh release view "$TAG" --json assets --jq '.assets[].name' | grep -Fxq "$asset"; then
+            if grep -Fxq "$asset" <<< "$existing_assets"; then
               gh release download "$TAG" --pattern "$asset" --dir existing
               cmp "$asset" "existing/$asset"
             else
@@ -121,18 +126,27 @@ jobs:
           done
 
   npm:
-    needs: [package, publish]
-    if: inputs.publish_npm
+    needs: publish
+    if: ${{ !cancelled() && (inputs.npm_only || (inputs.publish_npm && needs.publish.result == 'success')) }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
       id-token: write
+    env:
+      TAG: ${{ inputs.tag }}
     steps:
-      - name: Download package artifact
-        uses: actions/download-artifact@v4
-        with:
-          name: release-package
-          path: release
+      - name: Download and verify the published archive
+        env:
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]
+          archive="crabex-${TAG#v}.tgz"
+          gh release download "$TAG" --pattern "$archive" --pattern checksums.txt --dir release
+          cd release
+          test "$(sha256sum "$archive")" = "$(cat checksums.txt)"
+          tar -xOzf "$archive" package/package.json \
+            | jq -e --arg version "${TAG#v}" '.name == "crabex" and .version == $version'
       - name: Set up Node and npm registry
         uses: actions/setup-node@v6
         with:
@@ -140,19 +154,19 @@ jobs:
           registry-url: https://registry.npmjs.org
           package-manager-cache: false
       - name: Publish npm package using OIDC
-        env:
-          VERSION: ${{ needs.package.outputs.version }}
-          ARCHIVE: ${{ needs.package.outputs.archive }}
+        working-directory: release
         run: |
+          VERSION="${TAG#v}"
+          ARCHIVE="./crabex-$VERSION.tgz"
           if npm view "crabex@$VERSION" dist.integrity --json > published.json 2> npm-error.log; then
-            expected="sha512-$(openssl dgst -sha512 -binary "release/$ARCHIVE" | openssl base64 -A)"
+            expected="sha512-$(openssl dgst -sha512 -binary "$ARCHIVE" | openssl base64 -A)"
             test "$(jq -r . published.json)" = "$expected"
             echo "Identical package version already published."
           elif jq -e '.error.code == "E404"' published.json >/dev/null 2>&1; then
             if [[ "$VERSION" == *-* ]]; then
-              npm publish "release/$ARCHIVE" --access public --tag next
+              npm publish "$ARCHIVE" --access public --tag next
             else
-              npm publish "release/$ARCHIVE" --access public
+              npm publish "$ARCHIVE" --access public
             fi
           else
             cat npm-error.log >&2
