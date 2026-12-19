@@ -2,11 +2,10 @@
 
 ## [1.2.1](https://github.com/niieani/crabex/compare/v1.2.0...v1.2.1) (2026-12-19)
 
-
 ### Bug Fixes
 
-* **proxy:** keep routing-only Fast requests on the default native tier ([f8dc21b](https://github.com/niieani/crabex/commit/f8dc21b650181a2e6275edbdc6071026a31205db))
-* **proxy:** preserve upstream Fast policy fetch errors ([25cd2cc](https://github.com/niieani/crabex/commit/25cd2ccaac3f461b9b0c9e3c0dc076e764df336f))
+- **proxy:** keep routing-only Fast requests on the default native tier ([f8dc21b](https://github.com/niieani/crabex/commit/f8dc21b650181a2e6275edbdc6071026a31205db))
+- **proxy:** preserve upstream Fast policy fetch errors ([25cd2cc](https://github.com/niieani/crabex/commit/25cd2ccaac3f461b9b0c9e3c0dc076e764df336f))
 
 ## [1.2.0](https://github.com/niieani/crabex/compare/v1.1.0...v1.2.0) (2026-12-18)
 
