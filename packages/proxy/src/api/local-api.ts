@@ -4,7 +4,7 @@ import {
   resolveBrowserWorkaround,
   type BrowserWorkaroundSource,
 } from "../config/browser-workaround.ts";
-import { mergeConfigBundles } from "../config/config-bundle-merge.ts";
+import { allowRoutingOnlyFastMode, mergeConfigBundles } from "../config/config-bundle-merge.ts";
 import {
   gateConfigBundleOverride,
   validateConfigBundleFragments,
@@ -106,6 +106,10 @@ export function createLocalApi(options: {
             if (Object.hasOwn(update, "local_policy_override"))
               throw new Error(
                 `local_policy_override can only be changed by editing ${options.proxyConfig.path}`,
+              );
+            if (Object.hasOwn(update, "routing_only_fast_mode"))
+              throw new Error(
+                `routing_only_fast_mode can only be changed by editing ${options.proxyConfig.path}`,
               );
             if (Object.hasOwn(update, "route_sources"))
               throw new Error(
@@ -320,8 +324,9 @@ export function createLocalApi(options: {
             localPolicyAllowed(),
           );
           const observed = options.upstreamCache.get().configBundle;
+          const fastMode = options.proxyConfig?.get().routing_only_fast_mode;
           const mode =
-            override.enabled || override.workarounds?.cua_repl_browser_access
+            override.enabled || override.workarounds?.cua_repl_browser_access || fastMode
               ? bundleServeMode(override)
               : (override.mode ?? "replace");
           const workaround = await resolveBrowserWorkaround(override, options.browserWorkaround);
@@ -332,10 +337,13 @@ export function createLocalApi(options: {
             enabled: override.enabled,
             upstreamObservedAt: observed?.fetchedAt ?? null,
             bundle:
-              !override.enabled && !override.workarounds?.cua_repl_browser_access
+              !override.enabled && !override.workarounds?.cua_repl_browser_access && !fastMode
                 ? (observed?.body ?? null)
                 : mode === "merge"
-                  ? mergeConfigBundles(observed?.body, local)
+                  ? allowRoutingOnlyFastMode(
+                      mergeConfigBundles(observed?.body, local),
+                      fastMode?.requirement_fragment_id,
+                    )
                   : local,
           });
         }

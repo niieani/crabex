@@ -34,6 +34,8 @@ export interface ProxyConfig {
   local_policy_override: boolean;
   /** When false, skips -flex failover targets globally when a standard target exists. */
   prefer_flex_targets?: boolean;
+  /** Uses Fast for routing while keeping native requests on the default tier. */
+  routing_only_fast_mode?: { requirement_fragment_id: string };
   search_broker: { route: string };
   routed_agents: {
     enabled: boolean;
@@ -111,12 +113,22 @@ export function parseProxyConfig(value: unknown): ProxyConfig {
     );
   const routeSources = parseRouteSources(config.route_sources);
   const modelCatalog = parseModelCatalogConfig(config.model_catalog);
+  const fastMode = config.routing_only_fast_mode;
+  const fragmentId =
+    fastMode && typeof fastMode === "object" && !Array.isArray(fastMode)
+      ? (fastMode as Record<string, unknown>).requirement_fragment_id
+      : undefined;
+  if (fastMode !== undefined && (typeof fragmentId !== "string" || !fragmentId.trim()))
+    throw new Error("routing_only_fast_mode requires a non-empty requirement_fragment_id");
   return {
     version: 1,
     shared_login: parseSharedLogin(config.shared_login),
     appsAuthRelay: config.appsAuthRelay ?? true,
     local_policy_override: (config.local_policy_override as boolean | undefined) ?? false,
     prefer_flex_targets: (config.prefer_flex_targets as boolean | undefined) ?? true,
+    ...(typeof fragmentId === "string"
+      ? { routing_only_fast_mode: { requirement_fragment_id: fragmentId } }
+      : {}),
     search_broker: {
       route: (config.search_broker as { route: string } | undefined)?.route ?? "gpt-6-luna",
     },
@@ -270,6 +282,9 @@ export async function openProxyConfigStore(path: string): Promise<ProxyConfigSto
     path,
     get: () => ({
       ...config,
+      ...(config.routing_only_fast_mode === undefined
+        ? {}
+        : { routing_only_fast_mode: { ...config.routing_only_fast_mode } }),
       search_broker: { ...config.search_broker },
       routed_agents: { ...config.routed_agents },
       shared_login: { ...config.shared_login },
@@ -287,6 +302,7 @@ export async function openProxyConfigStore(path: string): Promise<ProxyConfigSto
       const next = parseProxyConfig({
         ...value,
         prefer_flex_targets: value.prefer_flex_targets ?? config.prefer_flex_targets,
+        routing_only_fast_mode: value.routing_only_fast_mode ?? config.routing_only_fast_mode,
         search_broker: value.search_broker ?? config.search_broker,
         routed_agents: value.routed_agents ?? config.routed_agents,
         shared_login: value.shared_login ?? config.shared_login,

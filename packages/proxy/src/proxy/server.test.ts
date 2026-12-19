@@ -16,6 +16,7 @@ import WebSocket, { type RawData, WebSocketServer } from "ws";
 import type { CaptureEvent, CaptureSink } from "../recording/capture.ts";
 import type { ConfigBundleOverride } from "../config/config-bundle-store.ts";
 import type { ProxyConfigStore } from "../config/proxy-config-store.ts";
+import { parseProxyConfig } from "../config/proxy-config-store.ts";
 import type {
   UpstreamCacheKind,
   UpstreamCacheState,
@@ -44,6 +45,87 @@ afterEach(async () => {
 });
 
 describe("subscription reverse proxy", () => {
+  it("strips Fast from native HTTP requests while keeping it as a Standard failover signal", async () => {
+    const native: unknown[] = [];
+    const gateways: unknown[] = [];
+    const upstream = await startHttpServer(async (request, response) => {
+      const body = JSON.parse((await readBody(request)).toString());
+      native.push(body);
+      if (body.model === "kimi-k3") response.statusCode = 503;
+      response.end("{}");
+    });
+    const gateway = await startHttpServer(async (request, response) => {
+      gateways.push(JSON.parse((await readBody(request)).toString()));
+      response.setHeader("content-type", "application/json");
+      response.end("{}");
+    });
+    vi.stubEnv("ACT_TEST_ROUTE_KEY", "test-key");
+    try {
+      const route = modelRouteFromConfig({
+        ...routeConfigForTest(gateway.origin),
+        transport: "http",
+        targets: [
+          { kind: "native" },
+          { upstream_model: "gateway-model-flex" },
+          { upstream_model: "gateway-model" },
+        ],
+      });
+      const proxy = await startRoutingProxy(upstream.origin, new MemoryCaptureSink(), {
+        routes: [route],
+        proxyConfigSource: routingOnlyFastConfig(),
+      });
+      for (const body of [
+        { model: "unrouted", service_tier: "priority" },
+        { input: [], service_tier: "fast" },
+        { model: "unrouted", service_tier: "default" },
+        { model: "kimi-k3", service_tier: "fast" },
+      ]) {
+        const response = await fetch(`${proxy.origin}/backend-api/codex/responses`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(body),
+        });
+        expect(response.status).toBe(200);
+        await response.text();
+      }
+      expect(native).toEqual([
+        { model: "unrouted" },
+        { input: [] },
+        { model: "unrouted", service_tier: "default" },
+        { model: "kimi-k3" },
+      ]);
+      expect(gateways).toEqual([{ model: "gateway-model" }]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("strips Fast on an unrouted WebSocket, including creates without a model", async () => {
+    const upstream = await startWebSocketServer((socket) => {
+      socket.on("message", (data) => socket.send(rawDataText(data)));
+    });
+    const proxy = await startRoutingProxy(upstream.origin, new MemoryCaptureSink(), {
+      proxyConfigSource: routingOnlyFastConfig(),
+    });
+    const client = new WebSocket(
+      `${proxy.origin.replace("http:", "ws:")}/backend-api/codex/responses`,
+    );
+    try {
+      await opened(client);
+      for (const [payload, expected] of [
+        [{ model: "unrouted", service_tier: "priority" }, { model: "unrouted" }],
+        [{ previous_response_id: "abc", service_tier: "fast" }, { previous_response_id: "abc" }],
+        [{ service_tier: "default" }, { service_tier: "default" }],
+      ] as const) {
+        const message = nextMessage(client);
+        client.send(JSON.stringify({ type: "response.create", ...payload }));
+        expect(JSON.parse(await message)).toEqual({ type: "response.create", ...expected });
+      }
+    } finally {
+      client.close();
+    }
+  });
+
   it("forwards an HTTP Responses request with OAuth headers and records only its body", async () => {
     const requestBody = '{"model":"gpt-5.6","input":"hello"}';
     const upstream = await startHttpServer(async (request, response) => {
@@ -1486,6 +1568,40 @@ describe("subscription reverse proxy", () => {
 });
 
 describe("model routing and config bundle override", () => {
+  it.each(["merge", "replace"] as const)(
+    "scopes the routing-only Fast requirement change in %s mode",
+    async (mode) => {
+      const required = {
+        id: "example-fast-mode",
+        name: "Fast",
+        contents: "[features]\nfast_mode = false\nkeep = true\n",
+      };
+      const unrelated = { id: "other", name: "Other", contents: "feature = false\n" };
+      const bundle = { requirements_toml: { enterprise_managed: [required, unrelated] } };
+      const upstream = await startHttpServer((_request, response) =>
+        response.end(JSON.stringify(bundle)),
+      );
+      const proxy = await startRoutingProxy(upstream.origin, new MemoryCaptureSink(), {
+        proxyConfigSource: routingOnlyFastConfig(),
+        ...(mode === "replace"
+          ? { bundleOverride: { version: 1, enabled: true, mode, bundle } }
+          : {}),
+      });
+      const response = await fetch(`${proxy.origin}/wham/config/bundle`);
+      expect(await response.json()).toEqual(
+        mode === "replace"
+          ? bundle
+          : {
+              requirements_toml: {
+                enterprise_managed: [
+                  { ...required, contents: "[features]\nkeep = true\n" },
+                  unrelated,
+                ],
+              },
+            },
+      );
+    },
+  );
   it.each(["standalone", "merge", "replace"] as const)(
     "serves generated browser policy with highest precedence (%s)",
     async (mode) => {
@@ -4518,6 +4634,18 @@ function routedChildRoute(upstreamOrigin: string): ModelRoute {
     handoff_class: "plaintext",
     model: { ...config.model, slug: "glm-5.3-flash" },
   });
+}
+
+function routingOnlyFastConfig(): Pick<ProxyConfigStore, "get" | "subscribe"> {
+  return {
+    get: () =>
+      parseProxyConfig({
+        version: 1,
+        appsAuthRelay: false,
+        routing_only_fast_mode: { requirement_fragment_id: "example-fast-mode" },
+      }),
+    subscribe: () => () => {},
+  };
 }
 
 function routedAgentsConfig(): Pick<ProxyConfigStore, "get" | "subscribe"> {

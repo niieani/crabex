@@ -47,6 +47,25 @@ The editor validates TOML and requires non-empty, unique ids within each
 section. Raw JSON gives access to the full bundle, including unknown fields.
 Reset to passthrough turns the local policy off.
 
+### Use Fast only for routing
+
+Set `routing_only_fast_mode` in the proxy's `config.json` and restart Crabex to
+use Codex Fast as a request for Standard routing:
+
+```json
+{
+  "version": 1,
+  "routing_only_fast_mode": { "requirement_fragment_id": "example-fast-mode" }
+}
+```
+
+In merge mode, Crabex removes `features.fast_mode = false` from
+the named requirement fragment and preserves its other settings. Full bundle
+replacement keeps its existing contents. Crabex strips `fast` and `priority`
+from native Responses requests over HTTP and WebSocket, including models with
+no configured route. A Fast request still skips Flex when the route has a
+Standard target.
+
 ## Temporary browser access workaround
 
 “Browser use outside the ChatGPT app” is a temporary workaround for

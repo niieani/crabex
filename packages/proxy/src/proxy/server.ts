@@ -5,7 +5,8 @@ import {
   resolveBrowserWorkaround,
   type BrowserWorkaroundSource,
 } from "../config/browser-workaround.ts";
-import { mergeConfigBundles } from "../config/config-bundle-merge.ts";
+import { allowRoutingOnlyFastMode, mergeConfigBundles } from "../config/config-bundle-merge.ts";
+import { EMPTY_CONFIG_BUNDLE_OVERRIDE } from "../config/config-bundle-store.ts";
 import { anthropicFetch } from "./anthropic/adapter.ts";
 import { geminiFetch } from "./gemini/adapter.ts";
 import {
@@ -195,6 +196,7 @@ interface PendingNativeFailover {
 interface SocketData {
   anthropicKey: Uint8Array;
   proxyConfigSource?: Pick<ProxyConfigStore, "get">;
+  responsesSocket: boolean;
   bridgeAbort?: AbortController;
   upstream?: WebSocket;
   recorder: EventRecorder;
@@ -340,10 +342,12 @@ export async function startReverseProxy(options: ReverseProxyOptions): Promise<R
         request = authenticated;
       }
       const requestPath = new URL(request.url).pathname;
-      const bundleOverride = configBundleSource?.get();
+      const bundleOverride = configBundleSource?.get() ?? EMPTY_CONFIG_BUNDLE_OVERRIDE;
+      const fastMode = options.proxyConfigSource?.get().routing_only_fast_mode;
       if (
-        bundleOverride &&
-        (bundleOverride.enabled || bundleOverride.workarounds?.cua_repl_browser_access) &&
+        (bundleOverride.enabled ||
+          bundleOverride.workarounds?.cua_repl_browser_access ||
+          fastMode) &&
         isConfigBundleRequest(requestPath)
       ) {
         const workaround = await resolveBrowserWorkaround(
@@ -383,7 +387,12 @@ export async function startReverseProxy(options: ReverseProxyOptions): Promise<R
           } catch {
             console.warn("config bundle upstream merge observation failed; using cached bundle");
           }
-          return Response.json(mergeConfigBundles(base, localBundle));
+          return Response.json(
+            allowRoutingOnlyFastMode(
+              mergeConfigBundles(base, localBundle),
+              fastMode?.requirement_fragment_id,
+            ),
+          );
         }
         observeBundleUpstream(request);
         return Response.json(localBundle);
@@ -645,6 +654,17 @@ export async function startReverseProxy(options: ReverseProxyOptions): Promise<R
                       ...(omittedTypes.length === 0 ? {} : { omittedToolTypes: omittedTypes }),
                     };
             }
+            if (
+              data.responsesSocket &&
+              data.upstreamOrigin?.kind === "chatgpt-websocket" &&
+              data.proxyConfigSource?.get().routing_only_fast_mode
+            ) {
+              const standardPayload = stripFastTierFromJson(outbound);
+              if (standardPayload !== undefined) {
+                outbound = standardPayload;
+                captureEffectivePayload = outbound;
+              }
+            }
             if (routing !== undefined) data.lastRouting = routing;
             await data.recorder.record("websocket", "client_to_upstream", message, encoding, {
               effectivePayload: captureEffectivePayload,
@@ -751,6 +771,8 @@ async function proxyHttpRequest(
     const routeSet = modelRouteSource.get();
     const routes = routeSet.routes;
     const target = targetUrl(upstreamOrigin, request.url);
+    const isResponses = isResponsesRequest(request.method, requestUrl.pathname);
+    const routingOnlyFastMode = proxyConfigSource?.get().routing_only_fast_mode !== undefined;
     let headers = forwardedHeaders(request.headers, cookies.header());
     if (contentEncoding !== "identity" && contentEncoding.length > 0) {
       delete headers["content-encoding"];
@@ -767,7 +789,7 @@ async function proxyHttpRequest(
     let nativeRoutedAgents: NativeRoutedAgentsBridge | undefined;
     let nativeStreamRequested = false;
     const matchedRoute = (() => {
-      if (routes.length === 0 || !isResponsesRequest(request.method, requestUrl.pathname)) {
+      if (routes.length === 0 || !isResponses) {
         return undefined;
       }
       const inspected = inspectResponseModel(processed.value);
@@ -787,14 +809,23 @@ async function proxyHttpRequest(
       nativeHttpDecision.hasUpstreamFallback
     ) {
       const nativeBody =
-        nativeHttpDecision.nativeTarget?.stripServiceTier &&
+        (routingOnlyFastMode || nativeHttpDecision.nativeTarget?.stripServiceTier) &&
         isFastServiceTier(matchedRoute.inspected.payload)
           ? JSON.stringify(stripServiceTierFromPayload(matchedRoute.inspected.payload))
-          : outbound;
+          : undefined;
+      let nativeHeaders = headers;
+      if (nativeBody !== undefined) {
+        captureEffectivePayload = nativeBody;
+        nativeHeaders = { ...headers };
+        delete nativeHeaders["content-length"];
+      }
       const nativeCandidate = await fetch(target, {
         method: request.method,
-        headers,
-        body: request.method === "GET" || request.method === "HEAD" ? undefined : nativeBody,
+        headers: nativeHeaders,
+        body:
+          request.method === "GET" || request.method === "HEAD"
+            ? undefined
+            : (nativeBody ?? outbound),
         redirect: "manual",
         decompress: false,
       });
@@ -832,9 +863,7 @@ async function proxyHttpRequest(
       }
     }
     const passthroughTarget = routedRequest === undefined ? target : undefined;
-    const inspectedAgent = isResponsesRequest(request.method, requestUrl.pathname)
-      ? inspectResponseModel(processed.value)
-      : undefined;
+    const inspectedAgent = isResponses ? inspectResponseModel(processed.value) : undefined;
     const targetFamily =
       routedRequest === undefined
         ? NATIVE_REASONING_FAMILY
@@ -852,7 +881,7 @@ async function proxyHttpRequest(
             targetFamily,
           )
         : undefined;
-    if (isResponsesRequest(request.method, requestUrl.pathname)) {
+    if (isResponses) {
       const inspected = inspectResponseModel(processed.value);
       const route = routedRequest?.route;
       liveRequestId = liveRequests.start({
@@ -951,6 +980,16 @@ async function proxyHttpRequest(
         action: "models-advertised",
         routeSlugs: routes.map((route) => route.model.slug),
       };
+    }
+
+    if (routedRequest === undefined && isResponses && routingOnlyFastMode) {
+      const standardPayload = stripFastTierFromJson(outbound);
+      if (standardPayload !== undefined) {
+        outbound = standardPayload;
+        captureEffectivePayload = outbound;
+        delete headers["content-encoding"];
+        delete headers["content-length"];
+      }
     }
 
     const origin: CaptureUpstreamOrigin =
@@ -1407,7 +1446,8 @@ async function upgradeWebSocket(
   try {
     const requestUrl = new URL(request.url);
     const getRoutes = () => modelRouteSource.get().routes.filter((route) => route.enabled);
-    const lazyRouting = getRoutes().length > 0 && isResponsesPath(requestUrl.pathname);
+    const responsesSocket = isResponsesPath(requestUrl.pathname);
+    const lazyRouting = getRoutes().length > 0 && responsesSocket;
     const baseHeaders = forwardedWebSocketHeaders(request.headers, cookies.header());
     const protocols = requestedProtocols(request.headers.get("sec-websocket-protocol"));
     const data: SocketData = {
@@ -1426,6 +1466,7 @@ async function upgradeWebSocket(
       routedAgentRegistry,
       anthropicKey,
       proxyConfigSource,
+      responsesSocket,
     };
 
     if (lazyRouting) {
@@ -2085,6 +2126,16 @@ function stripServiceTierFromPayload(payload: Record<string, unknown>): Record<s
   const next = { ...payload };
   delete next.service_tier;
   return next;
+}
+
+function stripFastTierFromJson(value: string | ArrayBuffer | Uint8Array): string | undefined {
+  try {
+    const payload = JSON.parse(typeof value === "string" ? value : new TextDecoder().decode(value));
+    if (isFastServiceTier(payload)) return JSON.stringify(stripServiceTierFromPayload(payload));
+  } catch {
+    // Non-JSON payloads carry no Responses service tier.
+  }
+  return undefined;
 }
 
 function isWhamUsageRequest(method: string, pathname: string): boolean {
