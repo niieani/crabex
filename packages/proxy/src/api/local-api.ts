@@ -325,10 +325,9 @@ export function createLocalApi(options: {
           );
           const observed = options.upstreamCache.get().configBundle;
           const fastMode = options.proxyConfig?.get().routing_only_fast_mode;
+          const localMerge = override.enabled || override.workarounds?.cua_repl_browser_access;
           const mode =
-            override.enabled || override.workarounds?.cua_repl_browser_access || fastMode
-              ? bundleServeMode(override)
-              : (override.mode ?? "replace");
+            localMerge || fastMode ? bundleServeMode(override) : (override.mode ?? "replace");
           const workaround = await resolveBrowserWorkaround(override, options.browserWorkaround);
           const local = localBundleWithWorkaround(override, workaround);
           return json({
@@ -336,15 +335,14 @@ export function createLocalApi(options: {
             workaround,
             enabled: override.enabled,
             upstreamObservedAt: observed?.fetchedAt ?? null,
-            bundle:
-              !override.enabled && !override.workarounds?.cua_repl_browser_access && !fastMode
-                ? (observed?.body ?? null)
-                : mode === "merge"
-                  ? allowRoutingOnlyFastMode(
-                      mergeConfigBundles(observed?.body, local),
-                      fastMode?.requirement_fragment_id,
-                    )
-                  : local,
+            bundle: !localMerge
+              ? allowRoutingOnlyFastMode(observed?.body ?? null, fastMode?.requirement_fragment_id)
+              : mode === "merge"
+                ? allowRoutingOnlyFastMode(
+                    mergeConfigBundles(observed?.body, local),
+                    fastMode?.requirement_fragment_id,
+                  )
+                : local,
           });
         }
         if (url.pathname === `${API_PREFIX}/config-bundle` && request.method === "GET") {

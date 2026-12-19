@@ -344,12 +344,9 @@ export async function startReverseProxy(options: ReverseProxyOptions): Promise<R
       const requestPath = new URL(request.url).pathname;
       const bundleOverride = configBundleSource?.get() ?? EMPTY_CONFIG_BUNDLE_OVERRIDE;
       const fastMode = options.proxyConfigSource?.get().routing_only_fast_mode;
-      if (
-        (bundleOverride.enabled ||
-          bundleOverride.workarounds?.cua_repl_browser_access ||
-          fastMode) &&
-        isConfigBundleRequest(requestPath)
-      ) {
+      const localMerge =
+        bundleOverride.enabled || bundleOverride.workarounds?.cua_repl_browser_access;
+      if ((localMerge || fastMode) && isConfigBundleRequest(requestPath)) {
         const workaround = await resolveBrowserWorkaround(
           bundleOverride,
           options.browserWorkaround,
@@ -373,23 +370,39 @@ export async function startReverseProxy(options: ReverseProxyOptions): Promise<R
         if (mode === "merge") {
           let base = upstreamCache?.get().configBundle?.body;
           try {
-            const response = await fetch(targetUrl(upstreamOrigin, request.url), {
+            const upstream = targetUrl(upstreamOrigin, request.url);
+            const response = await fetch(upstream, {
               decompress: false,
               method: request.method,
               headers: forwardedHeaders(request.headers, cookies.header()),
               signal: AbortSignal.timeout(10_000),
             });
-            if (!response.ok) throw new Error("upstream bundle request failed");
+            if (!response.ok) {
+              if (!localMerge) {
+                return new Response(response.body, {
+                  status: response.status,
+                  statusText: response.statusText,
+                  headers: downstreamHeaders(response.headers, upstream),
+                });
+              }
+              throw new Error("upstream bundle request failed");
+            }
             const bytes = new Uint8Array(await response.arrayBuffer());
             const encoding = response.headers.get("content-encoding")?.toLowerCase() ?? "identity";
             base = JSON.parse(new TextDecoder().decode(await decodeBody(bytes, encoding)));
             await upstreamCache?.observe("configBundle", base);
           } catch {
+            if (!localMerge) {
+              return Response.json(
+                { error: "upstream config bundle unavailable" },
+                { status: 502 },
+              );
+            }
             console.warn("config bundle upstream merge observation failed; using cached bundle");
           }
           return Response.json(
             allowRoutingOnlyFastMode(
-              mergeConfigBundles(base, localBundle),
+              localMerge ? mergeConfigBundles(base, localBundle) : base,
               fastMode?.requirement_fragment_id,
             ),
           );

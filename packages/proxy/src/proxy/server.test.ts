@@ -1568,6 +1568,22 @@ describe("subscription reverse proxy", () => {
 });
 
 describe("model routing and config bundle override", () => {
+  it("keeps upstream policy errors when only routing-only Fast Mode is configured", async () => {
+    const upstream = await startHttpServer((_request, response) => {
+      response.statusCode = 403;
+      response.end("Forbidden");
+    });
+    const cache = new MemoryUpstreamCache();
+    await cache.observe("configBundle", { requirements_toml: { enterprise_managed: [] } });
+    const proxy = await startRoutingProxy(upstream.origin, new MemoryCaptureSink(), {
+      proxyConfigSource: routingOnlyFastConfig(),
+      upstreamCache: cache,
+    });
+    const response = await fetch(`${proxy.origin}/wham/config/bundle`);
+    expect(response.status).toBe(403);
+    expect(await response.text()).toBe("Forbidden");
+  });
+
   it.each(["merge", "replace"] as const)(
     "scopes the routing-only Fast requirement change in %s mode",
     async (mode) => {
