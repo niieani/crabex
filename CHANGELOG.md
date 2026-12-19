@@ -2,10 +2,9 @@
 
 ## [1.2.2](https://github.com/niieani/crabex/compare/v1.2.1...v1.2.2) (2026-12-19)
 
-
 ### Bug Fixes
 
-* **service:** resolve symlinks in installed crabex launcher script ([490180c](https://github.com/niieani/crabex/commit/490180ce5d34a05a5716e9108f62a1ca6c9dd193))
+- **service:** resolve symlinks in installed crabex launcher script ([490180c](https://github.com/niieani/crabex/commit/490180ce5d34a05a5716e9108f62a1ca6c9dd193))
 
 ## [1.2.1](https://github.com/niieani/crabex/compare/v1.2.0...v1.2.1) (2026-12-19)
 
