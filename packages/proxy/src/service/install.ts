@@ -251,7 +251,21 @@ async function writeLauncher(root: string): Promise<string> {
   const launcher = join(bin, "crabex");
   await save(
     launcher,
-    '#!/bin/sh\nroot=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd) || exit 1\nexec "$root/current/bun" "$root/current/cli.mjs" "$@"\n',
+    [
+      "#!/bin/sh",
+      "target=$0",
+      'while [ -L "$target" ]; do',
+      '  dir=$(CDPATH= cd -- "$(dirname -- "$target")" && pwd) || exit 1',
+      '  link=$(readlink -- "$target") || exit 1',
+      "  case $link in",
+      "    /*) target=$link ;;",
+      "    *) target=$dir/$link ;;",
+      "  esac",
+      "done",
+      'root=$(CDPATH= cd -- "$(dirname -- "$target")/.." && pwd) || exit 1',
+      'exec "$root/current/bun" "$root/current/cli.mjs" "$@"',
+      "",
+    ].join("\n"),
   );
   await chmod(launcher, 0o700);
   return launcher;
