@@ -147,11 +147,10 @@ jobs:
           test "$(sha256sum "$archive")" = "$(cat checksums.txt)"
           tar -xOzf "$archive" package/package.json \
             | jq -e --arg version "${TAG#v}" '.name == "crabex" and .version == $version'
-      - name: Set up Node and npm registry
-        uses: actions/setup-node@v6
+      - name: Set up Node for npm trusted publishing
+        uses: actions/setup-node@v7
         with:
           node-version: "24"
-          registry-url: https://registry.npmjs.org
           package-manager-cache: false
       - name: Publish npm package using OIDC
         working-directory: release
@@ -164,9 +163,9 @@ jobs:
             echo "Identical package version already published."
           elif jq -e '.error.code == "E404"' published.json >/dev/null 2>&1; then
             if [[ "$VERSION" == *-* ]]; then
-              npm publish "$ARCHIVE" --access public --tag next
+              npm publish "$ARCHIVE" --registry https://registry.npmjs.org --access public --tag next
             else
-              npm publish "$ARCHIVE" --access public
+              npm publish "$ARCHIVE" --registry https://registry.npmjs.org --access public
             fi
           else
             cat npm-error.log >&2
