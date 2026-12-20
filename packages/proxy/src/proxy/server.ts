@@ -526,11 +526,10 @@ export async function startReverseProxy(options: ReverseProxyOptions): Promise<R
                 );
               } catch (error) {
                 if (!data.bridgeAbort?.signal.aborted) throw error;
-                if (data.activeRequestId)
-                  data.liveRequests.finish(data.activeRequestId, {
-                    state: "failed",
-                    detail: "Request cancelled",
-                  });
+                finishActiveRequest(data, {
+                  state: "failed",
+                  detail: "Request cancelled",
+                });
                 data.bridgeAbort = undefined;
                 if (client.readyState === WebSocket.OPEN)
                   client.send(wrappedErrorEvent(499, "Request cancelled"));
@@ -572,6 +571,10 @@ export async function startReverseProxy(options: ReverseProxyOptions): Promise<R
               } else {
                 data.pendingNativeFailover = undefined;
               }
+              finishActiveRequest(data, {
+                state: "failed",
+                detail: "Superseded by a new request on the same WebSocket",
+              });
               data.activeRequestId = data.liveRequests.start({
                 transport: "websocket",
                 requestedModel: liveInspected.model,
@@ -702,13 +705,11 @@ export async function startReverseProxy(options: ReverseProxyOptions): Promise<R
               error instanceof ForeignHistoryError
             ) {
               const status = error instanceof ToolPolicyError ? 400 : 422;
-              if (data.activeRequestId !== undefined) {
-                data.liveRequests.finish(data.activeRequestId, {
-                  state: "failed",
-                  status,
-                  detail: error.message,
-                });
-              }
+              finishActiveRequest(data, {
+                state: "failed",
+                status,
+                detail: error.message,
+              });
               if (client.readyState === WebSocket.OPEN) {
                 client.send(wrappedErrorEvent(status, error.message));
               }
@@ -719,6 +720,10 @@ export async function startReverseProxy(options: ReverseProxyOptions): Promise<R
       },
       close(client, code, reason) {
         client.data.bridgeAbort?.abort();
+        finishActiveRequest(client.data, {
+          state: "failed",
+          detail: reason || `Client WebSocket closed (${code})`,
+        });
         if (client.data.upstream !== undefined) closeUpstream(client.data.upstream, code, reason);
       },
     },
@@ -732,7 +737,9 @@ export async function startReverseProxy(options: ReverseProxyOptions): Promise<R
         unsubscribeProxyConfig?.();
         appsAuthRelay?.close();
         try {
-          await server.stop(true);
+          // Bun 1.3.14 leaks pendingWebSockets after a server-initiated ws.close(), leaving
+          // server.stop(true)'s Promise unresolved even though the listener closes immediately.
+          await stopServerBounded(server);
         } finally {
           await Promise.all([
             storedResponses.flush(),
@@ -1560,6 +1567,10 @@ function attachUpstream(data: SocketData, upstream: WebSocket): void {
     else queueUpstreamMessage(data, event);
   });
   upstream.addEventListener("close", (event) => {
+    finishActiveRequest(data, {
+      state: "failed",
+      detail: event.reason || `Upstream WebSocket closed (${event.code})`,
+    });
     if (data.client !== undefined) closeClient(data.client, event.code, event.reason);
   });
   upstream.addEventListener("error", () => closePair(data, 1011, "upstream error"));
@@ -1595,13 +1606,11 @@ function queueUpstreamMessage(data: SocketData, event: MessageEvent): void {
               if (data.pendingNativeFailover !== undefined) {
                 const failover = data.pendingNativeFailover;
                 data.pendingNativeFailover = undefined;
-                if (data.activeRequestId !== undefined) {
-                  data.liveRequests.finish(data.activeRequestId, {
-                    state: "failed",
-                    status,
-                    detail: `Native quota reached (${quota.reason ?? "usage_limit_reached"}); failing over to upstream`,
-                  });
-                }
+                finishActiveRequest(data, {
+                  state: "failed",
+                  status,
+                  detail: `Native quota reached (${quota.reason ?? "usage_limit_reached"}); failing over to upstream`,
+                });
                 data.clientToUpstream = data.clientToUpstream
                   .then(() =>
                     runBridgedCreate(
@@ -1657,12 +1666,11 @@ function queueUpstreamMessage(data: SocketData, event: MessageEvent): void {
     .catch((error) => {
       if (error instanceof RoutedAgentsError && data.client?.readyState === WebSocket.OPEN) {
         data.client.send(wrappedErrorEvent(422, error.message));
-        if (data.activeRequestId !== undefined)
-          data.liveRequests.finish(data.activeRequestId, {
-            state: "failed",
-            status: 422,
-            detail: error.message,
-          });
+        finishActiveRequest(data, {
+          state: "failed",
+          status: 422,
+          detail: error.message,
+        });
         closePair(data, 1011, "routed agent call rejected");
       } else closePair(data, 1011, "capture failed");
     });
@@ -1718,6 +1726,10 @@ async function runBridgedCreate(
 ): Promise<void> {
   const bridge = data.bridge;
   if (bridge === undefined) return;
+  finishActiveRequest(data, {
+    state: "failed",
+    detail: "Superseded by a new request on the same WebSocket",
+  });
   const liveRequestId = data.liveRequests.start({
     transport: "websocket",
     requestedModel: inspected.model,
@@ -1792,6 +1804,7 @@ async function runBridgedCreate(
         status: 422,
         detail: error.message,
       });
+      if (data.activeRequestId === liveRequestId) data.activeRequestId = undefined;
       return;
     }
     if (prepared.phase === "upstream") {
@@ -1809,6 +1822,7 @@ async function runBridgedCreate(
         origin,
       );
       data.liveRequests.finish(liveRequestId, { state: "failed", detail: errorMessage(error) });
+      if (data.activeRequestId === liveRequestId) data.activeRequestId = undefined;
       return;
     }
     if (prepared.phase === "translation")
@@ -1826,6 +1840,7 @@ async function runBridgedCreate(
       await queueBridgedMessage(data, event, origin);
     }
     data.liveRequests.finish(liveRequestId, { state: "completed", detail: "Local warmup" });
+    if (data.activeRequestId === liveRequestId) data.activeRequestId = undefined;
     return;
   }
 
@@ -1941,6 +1956,7 @@ async function runBridgedCreate(
       status: result.response.status,
       detail,
     });
+    if (data.activeRequestId === liveRequestId) data.activeRequestId = undefined;
     return;
   }
   data.liveRequests.update(liveRequestId, {
@@ -1961,6 +1977,7 @@ async function runBridgedCreate(
           status: 422,
           detail: error.message,
         });
+        if (data.activeRequestId === liveRequestId) data.activeRequestId = undefined;
         data.bridgeAbort = undefined;
         return;
       }
@@ -1994,6 +2011,7 @@ async function runBridgedCreate(
     state: failed ? "failed" : "completed",
     status: result.response.status,
   });
+  if (data.activeRequestId === liveRequestId) data.activeRequestId = undefined;
 }
 
 function queueBridgedMessage(
@@ -2190,11 +2208,18 @@ async function websocketMessage(value: unknown): Promise<string | Uint8Array> {
   throw new Error(`unsupported WebSocket message: ${typeof value}`);
 }
 
+function finishActiveRequest(
+  data: SocketData,
+  update: { state: "completed" | "failed"; status?: number; detail?: string },
+): void {
+  if (data.activeRequestId === undefined) return;
+  const id = data.activeRequestId;
+  data.activeRequestId = undefined;
+  data.liveRequests.finish(id, update);
+}
+
 function closePair(data: SocketData, code: number, reason: string): void {
-  if (data.activeRequestId !== undefined) {
-    data.liveRequests.finish(data.activeRequestId, { state: "failed", detail: reason });
-    data.activeRequestId = undefined;
-  }
+  finishActiveRequest(data, { state: "failed", detail: reason });
   if (data.client !== undefined) closeClient(data.client, code, reason);
   if (data.upstream !== undefined) closeUpstream(data.upstream, code, reason);
 }
@@ -2208,20 +2233,24 @@ function observeResponseEvent(data: SocketData, message: string | ArrayBuffer | 
       return;
     }
     if (event.type === "response.completed") {
-      data.liveRequests.finish(data.activeRequestId, { state: "completed" });
-      data.activeRequestId = undefined;
+      finishActiveRequest(data, { state: "completed" });
+      return;
+    }
+    if (event.type === "response.incomplete") {
+      finishActiveRequest(data, { state: "failed", detail: "Response incomplete" });
       return;
     }
     if (
       event.type === "error" ||
       event.type === "response.failed" ||
-      event.type === "response.error"
+      event.type === "response.error" ||
+      event.type === "response.cancelled"
     ) {
-      data.liveRequests.finish(data.activeRequestId, {
+      finishActiveRequest(data, {
         state: "failed",
         ...(typeof event.status === "number" ? { status: event.status } : {}),
+        ...(event.type === "response.cancelled" ? { detail: "Response cancelled" } : {}),
       });
-      data.activeRequestId = undefined;
     }
   } catch {
     // Non-JSON WebSocket frames are unrelated to Responses lifecycle state.
@@ -2339,6 +2368,23 @@ function closeUpstream(socket: WebSocket, code: number, reason: string): void {
   const valid = sanitizeCloseCode(code);
   if (valid === undefined) socket.close();
   else socket.close(valid, reason);
+}
+
+const SERVER_STOP_GRACE_MS = 250;
+
+async function stopServerBounded(server: Bun.Server<SocketData>): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      server.stop(true),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, SERVER_STOP_GRACE_MS);
+        timer.unref?.();
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
 }
 
 /**

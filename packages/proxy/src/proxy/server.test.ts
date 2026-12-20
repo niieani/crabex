@@ -4532,6 +4532,115 @@ describe("model routing and config bundle override", () => {
       delete process.env.ACT_TEST_ROUTE_KEY;
     }
   });
+
+  it("finishes live requests when a native WebSocket client closes mid-stream", async () => {
+    const upstream = await startWebSocketServer((socket) => {
+      socket.on("message", (raw) => {
+        const msg = JSON.parse(rawDataText(raw)) as { type?: string };
+        if (msg.type !== "response.create") return;
+        socket.send(JSON.stringify({ type: "response.created", response: { id: "resp_1" } }));
+      });
+    });
+
+    const liveRequests = new LiveRequestStore();
+    const proxy = await startRoutingProxy(upstream.origin, new MemoryCaptureSink(), {
+      liveRequests,
+    });
+    const client = new WebSocket(
+      `${proxy.origin.replace(/^http/, "ws")}/backend-api/codex/responses`,
+    );
+    try {
+      await opened(client);
+      const created = nextMessage(client);
+      client.send(JSON.stringify({ type: "response.create", model: "gpt-6.2-sol", input: [] }));
+      expect(JSON.parse(await created)).toMatchObject({ type: "response.created" });
+      await eventually(() => expect(liveRequests.snapshot().active).toHaveLength(1));
+      client.close(1000, "user cancelled");
+      await eventually(() => expect(liveRequests.snapshot().active).toHaveLength(0));
+      expect(liveRequests.snapshot().recent[0]).toMatchObject({ state: "failed" });
+    } finally {
+      client.terminate();
+    }
+  });
+
+  it("finishes live requests when an upstream WebSocket closes mid-stream", async () => {
+    const upstream = await startWebSocketServer((socket) => {
+      socket.on("message", (raw) => {
+        const msg = JSON.parse(rawDataText(raw)) as { type?: string };
+        if (msg.type !== "response.create") return;
+        socket.send(JSON.stringify({ type: "response.created", response: { id: "resp_1" } }));
+        setTimeout(() => socket.close(1001, "upstream went away"), 10);
+      });
+    });
+
+    const liveRequests = new LiveRequestStore();
+    const proxy = await startRoutingProxy(upstream.origin, new MemoryCaptureSink(), {
+      liveRequests,
+    });
+    const client = new WebSocket(
+      `${proxy.origin.replace(/^http/, "ws")}/backend-api/codex/responses`,
+    );
+    try {
+      await opened(client);
+      const closed = new Promise<void>((resolve) => client.once("close", () => resolve()));
+      const created = nextMessage(client);
+      client.send(JSON.stringify({ type: "response.create", model: "gpt-6.2-sol", input: [] }));
+      expect(JSON.parse(await created)).toMatchObject({ type: "response.created" });
+      await eventually(() => expect(liveRequests.snapshot().active).toHaveLength(0));
+      expect(liveRequests.snapshot().recent[0]).toMatchObject({ state: "failed" });
+      await closed;
+    } finally {
+      client.terminate();
+    }
+  });
+
+  it("finishes live requests on response.incomplete and when superseded on the same WebSocket", async () => {
+    let serverSocket: WebSocket | undefined;
+    let sendIncomplete = true;
+    const upstream = await startWebSocketServer((socket) => {
+      serverSocket = socket;
+      socket.on("message", (raw) => {
+        const msg = JSON.parse(rawDataText(raw)) as { type?: string };
+        if (msg.type !== "response.create") return;
+        socket.send(JSON.stringify({ type: "response.created", response: { id: "resp_1" } }));
+        if (sendIncomplete) {
+          socket.send(JSON.stringify({ type: "response.incomplete", response: { id: "resp_1" } }));
+        }
+      });
+    });
+
+    const liveRequests = new LiveRequestStore();
+    const proxy = await startRoutingProxy(upstream.origin, new MemoryCaptureSink(), {
+      liveRequests,
+    });
+    const client = new WebSocket(
+      `${proxy.origin.replace(/^http/, "ws")}/backend-api/codex/responses`,
+    );
+    try {
+      await opened(client);
+      const messages: string[] = [];
+      client.on("message", (raw) => messages.push(rawDataText(raw)));
+      client.send(JSON.stringify({ type: "response.create", model: "gpt-6.2-sol", input: [] }));
+      await eventually(() => expect(messages).toHaveLength(2));
+      expect(JSON.parse(messages[1]!)).toMatchObject({ type: "response.incomplete" });
+      await eventually(() => expect(liveRequests.snapshot().active).toHaveLength(0));
+
+      sendIncomplete = false;
+      client.send(JSON.stringify({ type: "response.create", model: "gpt-6.2-sol", input: [] }));
+      await eventually(() => expect(messages).toHaveLength(3));
+      await eventually(() => expect(liveRequests.snapshot().active).toHaveLength(1));
+      client.send(JSON.stringify({ type: "response.create", model: "gpt-6.2-sol", input: [] }));
+      await eventually(() => expect(messages).toHaveLength(4));
+      await eventually(() => expect(liveRequests.snapshot().active).toHaveLength(1));
+      serverSocket?.send(
+        JSON.stringify({ type: "response.completed", response: { id: "resp_2" } }),
+      );
+      await eventually(() => expect(messages).toHaveLength(5));
+      await eventually(() => expect(liveRequests.snapshot().active).toHaveLength(0));
+    } finally {
+      client.terminate();
+    }
+  });
 });
 
 describe("sanitizeCloseCode", () => {
@@ -4738,7 +4847,16 @@ function listen(server: Server): Promise<void> {
 
 function closeServer(server: Server): Promise<void> {
   return new Promise((resolve, reject) => {
-    server.close((error) => (error ? reject(error) : resolve()));
+    // Bun 1.3.14's node:http server is backed by Bun.serve and can leave close()'s
+    // callback pending after a server-initiated WebSocket close even after unbinding.
+    const timer = setTimeout(resolve, 250);
+    timer.unref?.();
+    server.close((error) => {
+      clearTimeout(timer);
+      if (error) reject(error);
+      else resolve();
+    });
+    server.closeAllConnections?.();
   });
 }
 
