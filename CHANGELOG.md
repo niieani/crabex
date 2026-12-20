@@ -2,11 +2,10 @@
 
 ## [1.2.2](https://github.com/niieani/crabex/compare/v1.2.1...v1.2.2) (2026-12-20)
 
-
 ### Bug Fixes
 
-* **proxy:** finish active live requests on WebSocket close and bound server stop ([3dbab7d](https://github.com/niieani/crabex/commit/3dbab7d64c1c9fdfa10d34b3726c3bf91ad204df))
-* **service:** resolve symlinks in installed crabex launcher script ([490180c](https://github.com/niieani/crabex/commit/490180ce5d34a05a5716e9108f62a1ca6c9dd193))
+- **proxy:** finish active live requests on WebSocket close and bound server stop ([3dbab7d](https://github.com/niieani/crabex/commit/3dbab7d64c1c9fdfa10d34b3726c3bf91ad204df))
+- **service:** resolve symlinks in installed crabex launcher script ([490180c](https://github.com/niieani/crabex/commit/490180ce5d34a05a5716e9108f62a1ca6c9dd193))
 
 ## [1.2.1](https://github.com/niieani/crabex/compare/v1.2.0...v1.2.1) (2026-12-19)
 
