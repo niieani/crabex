@@ -1,5 +1,6 @@
 import { parseListen } from "../config/listen-address.ts";
 import type { ProxyConfigStore } from "../config/proxy-config-store.ts";
+import type { RequestPipeline } from "../proxy/request-pipeline.ts";
 import type { ClientKeyStore } from "./client-keys.ts";
 import { startSharedLoginListener, type SharedLoginListener } from "./listener.ts";
 import type { LoginSource } from "./login.ts";
@@ -37,7 +38,7 @@ export interface SharedLoginServiceOptions {
   login: LoginSource;
   refresher: LoginRefresher;
   refreshIntervalMs?: number;
-  upstreamOrigin: string;
+  pipeline: RequestPipeline;
   tls?: { cert: string; key: string };
   enabledOverride?: boolean;
   listenOverride?: string;
@@ -99,7 +100,7 @@ export async function startSharedLoginService(
       listener = await startSharedLoginListener({
         host,
         port,
-        upstreamOrigin: options.upstreamOrigin,
+        pipeline: options.pipeline,
         keys,
         login,
         tls: options.tls,

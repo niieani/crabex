@@ -9,6 +9,7 @@ import { EMPTY_CONFIG_BUNDLE_OVERRIDE } from "../config/config-bundle-store.ts";
 import { hasNativeLogin } from "./search-broker.ts";
 import { randomUUID } from "node:crypto";
 import type { CaptureSink } from "../recording/capture.ts";
+import { LOCAL_SOURCE } from "../recording/source.ts";
 import type { StatsStore } from "../recording/stats-store.ts";
 import { classifyHarness } from "../context/harness.ts";
 import type { ConfigBundleOverride } from "../config/config-bundle-store.ts";
@@ -30,28 +31,56 @@ import {
 import { loginFromRequest } from "./native-login.ts";
 import {
   createRequestPipeline,
+  type RequestPipeline,
   type RequestPipelineOptions,
   type SocketData,
 } from "./request-pipeline.ts";
 
-export interface ReverseProxyOptions extends Omit<
+export interface SharedPipelineOptions extends Omit<
   RequestPipelineOptions,
-  "upstreamOrigin" | "recorder" | "cookies" | "proxyConfigSource"
+  "upstreamOrigin" | "recorder" | "cookies"
 > {
+  upstreamOrigin: string;
+  captureSink: CaptureSink;
+  now?: () => Date;
+  createSessionId?: () => string;
+  /** Persisted telemetry counters fed by the event recorder. */
+  stats?: StatsStore;
+}
+
+/** The request pipeline and what the localhost entrance shares with it. */
+export interface SharedPipeline {
+  pipeline: RequestPipeline;
+  upstreamOrigin: URL;
+  recorder: EventRecorder;
+  cookies: CloudflareCookieJar;
+}
+
+/** Opens the pipeline every listener uses. Flush it once they have all closed. */
+export async function openSharedPipeline(options: SharedPipelineOptions): Promise<SharedPipeline> {
+  const upstreamOrigin = parseUpstreamOrigin(options.upstreamOrigin);
+  const recorder = new EventRecorder(
+    options.captureSink,
+    options.now ?? (() => new Date()),
+    options.createSessionId ?? randomUUID,
+    options.stats,
+  );
+  const cookies = new CloudflareCookieJar();
+  const pipeline = await createRequestPipeline({ ...options, upstreamOrigin, recorder, cookies });
+  return { pipeline, upstreamOrigin, recorder, cookies };
+}
+
+export interface LocalEntranceOptions {
   /** Reuse observed ChatGPT credentials for unauthenticated Apps MCP requests. Single account only. */
   appsAuthRelay?: boolean;
   proxyConfigSource?: Pick<ProxyConfigStore, "get" | "subscribe">;
   host?: string;
   tls?: { cert: string; key: string };
   port?: number;
-  upstreamOrigin: string;
-  captureSink: CaptureSink;
-  now?: () => Date;
-  createSessionId?: () => string;
+  project?: string;
+  upstreamCache?: UpstreamCacheStore;
   configBundleSource?: ConfigBundleSource;
   browserWorkaround?: BrowserWorkaroundSource;
-  /** Persisted telemetry counters fed by the event recorder. */
-  stats?: StatsStore;
   localApi?: LocalApi;
   webUi?: (request: Request) => Promise<Response | undefined>;
   /** Called when a Codex request carries a ChatGPT login; the login itself is not passed. */
@@ -69,10 +98,26 @@ export interface RunningProxy {
 
 export { sanitizeCloseCode } from "./forwarding.ts";
 
-/** The localhost entrance: local API, UI, Apps auth and config bundles, then the pipeline. */
+export type ReverseProxyOptions = LocalEntranceOptions & SharedPipelineOptions;
+
+/** The localhost entrance with a pipeline of its own. */
 export async function startReverseProxy(options: ReverseProxyOptions): Promise<RunningProxy> {
+  const shared = await openSharedPipeline(options);
+  const entrance = startLocalEntrance(options, shared);
+  let closePromise: Promise<void> | undefined;
+  return {
+    origin: entrance.origin,
+    close: () => (closePromise ??= entrance.close().finally(() => shared.pipeline.flush())),
+  };
+}
+
+/** The localhost entrance: local API, UI, Apps auth and config bundles, then the pipeline. */
+export function startLocalEntrance(
+  options: LocalEntranceOptions,
+  shared: SharedPipeline,
+): RunningProxy {
   const host = options.host ?? "127.0.0.1";
-  const upstreamOrigin = parseUpstreamOrigin(options.upstreamOrigin);
+  const { pipeline, upstreamOrigin, recorder, cookies } = shared;
   let appsAuthRelay: AppsAuthRelay | undefined;
   const syncAppsAuthRelay = () => {
     const enabled = options.appsAuthRelay ?? options.proxyConfigSource?.get().appsAuthRelay ?? true;
@@ -99,14 +144,6 @@ export async function startReverseProxy(options: ReverseProxyOptions): Promise<R
   };
   syncProxyConfig();
   const unsubscribeProxyConfig = options.proxyConfigSource?.subscribe(syncProxyConfig);
-  const recorder = new EventRecorder(
-    options.captureSink,
-    options.now ?? (() => new Date()),
-    options.createSessionId ?? randomUUID,
-    options.stats,
-  );
-  const cookies = new CloudflareCookieJar();
-  const pipeline = await createRequestPipeline({ ...options, upstreamOrigin, recorder, cookies });
   const configBundleSource = options.configBundleSource;
   const upstreamCache = options.upstreamCache;
   let lastBundleObservation = 0;
@@ -233,10 +270,12 @@ export async function startReverseProxy(options: ReverseProxyOptions): Promise<R
         observeBundleUpstream(request);
         return Response.json(localBundle);
       }
-      const response = await pipeline.handle(request, bunServer, {
-        source: { kind: "local" },
-        nativeLogin: loginFromRequest(request.headers),
-      });
+      const accepted = request;
+      const response = await pipeline.handle(
+        accepted,
+        (data) => bunServer.upgrade(accepted, { data }),
+        { source: LOCAL_SOURCE, nativeLogin: loginFromRequest(accepted.headers) },
+      );
       return response !== undefined && isConfigBundleRequest(requestPath)
         ? observeBundleResponse(response, upstreamCache)
         : response;
@@ -251,13 +290,9 @@ export async function startReverseProxy(options: ReverseProxyOptions): Promise<R
       (closePromise ??= (async () => {
         unsubscribeProxyConfig?.();
         appsAuthRelay?.close();
-        try {
-          // Bun 1.3.14 leaks pendingWebSockets after a server-initiated ws.close(), leaving
-          // server.stop(true)'s Promise unresolved even though the listener closes immediately.
-          await stopServerBounded(server);
-        } finally {
-          await pipeline.flush();
-        }
+        // Bun 1.3.14 leaks pendingWebSockets after a server-initiated ws.close(), leaving
+        // server.stop(true)'s Promise unresolved even though the listener closes immediately.
+        await stopServerBounded(server);
       })()),
   };
 }

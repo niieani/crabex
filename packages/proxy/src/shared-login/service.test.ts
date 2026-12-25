@@ -14,6 +14,7 @@ import {
   type SharedLoginService,
   type SharedLoginServiceOptions,
 } from "./service.ts";
+import { testPipeline } from "./test-pipeline.ts";
 
 const login: LoginSource = {
   status: async () => ({ state: "ready", path: "auth.json", detail: "" }),
@@ -53,7 +54,7 @@ async function service(
     login,
     refresher: countingRefresher(),
     refreshIntervalMs: 20,
-    upstreamOrigin: "http://127.0.0.1:1",
+    pipeline: await testPipeline("http://127.0.0.1:1"),
     log: () => {},
     ...overrides,
   });

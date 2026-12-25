@@ -241,6 +241,7 @@ describe("local context API", () => {
       {
         id: "session:2",
         sessionId: "session",
+        source: { kind: "local" },
         timestamp: "2026-08-15T00:00:00.000Z",
         model: "gpt-5.6-luna",
         tokenization: { encoding: "o200k_base", fallback: false },
@@ -334,6 +335,7 @@ describe("local context API", () => {
           misses: 1,
           errors: 0,
           matchCount: 4,
+          sources: { local: 3 },
           lastRunAt: "2026-08-15T00:00:00.000Z",
         },
       ],
@@ -348,6 +350,7 @@ describe("local context API", () => {
           action: "routed",
           routeSlug: "kimi-k3",
           count: 3,
+          sources: { local: 3 },
           lastSeenAt: "2026-08-15T00:00:00.000Z",
         },
       ],

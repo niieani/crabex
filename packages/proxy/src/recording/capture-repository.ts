@@ -21,6 +21,7 @@ import { modelRouteFromConfig } from "../routing/model-routes.ts";
 import { transformModels, type ModelDefinition } from "../routing/model-list.ts";
 import { modelsFixture } from "../routing/models-fixture.ts";
 import type { CaptureEvent, FullCaptureEvent } from "./capture.ts";
+import { LOCAL_SOURCE, sourceKey } from "./source.ts";
 
 export interface SnapshotSource {
   list(): Promise<ContextSnapshot[]>;
@@ -48,7 +49,7 @@ export interface CaptureRepositoryCollaborators {
 export interface SnapshotCacheOptions {
   /** Disk cache file: loaded on boot, saved when idle. */
   path?: string;
-  /** Max snapshots kept per model/project/harness combo (default 3). */
+  /** Max snapshots kept per source/model/project/harness combo (default 3). */
   perCombo?: number;
   /** Max snapshots kept overall (default 50). */
   total?: number;
@@ -87,7 +88,7 @@ const TAIL_BYTES = 256;
 /**
  * Snapshot catalog over the capture directory. Snapshots are built
  * incrementally — only capture files whose size/mtime changed are reparsed —
- * capped per model/project/harness combo and overall, and mirrored to a disk
+ * capped per source/model/project/harness combo and overall, and mirrored to a disk
  * cache so the UI is instant on boot and survives capture rotation.
  */
 export class FileCaptureRepository implements SnapshotSource {
@@ -130,7 +131,9 @@ export class FileCaptureRepository implements SnapshotSource {
     try {
       const parsed = JSON.parse(raw) as Partial<SnapshotCacheFile>;
       for (const snapshot of parsed.snapshots ?? []) {
-        if (typeof snapshot?.id === "string") this.#snapshots.set(snapshot.id, snapshot);
+        if (typeof snapshot?.id !== "string") continue;
+        // Snapshots cached before Shared Login traffic was recorded have no source.
+        this.#snapshots.set(snapshot.id, { ...snapshot, source: snapshot.source ?? LOCAL_SOURCE });
       }
       for (const [name, file] of parsed.files ?? []) this.#files.set(name, file);
       this.#modelSignature = parsed.modelSignature;
@@ -366,7 +369,12 @@ export class FileCaptureRepository implements SnapshotSource {
 }
 
 function comboKey(snapshot: ContextSnapshot): string {
-  return JSON.stringify([snapshot.model, snapshot.project ?? "", snapshot.harness.kind]);
+  return JSON.stringify([
+    sourceKey(snapshot.source),
+    snapshot.model,
+    snapshot.project ?? "",
+    snapshot.harness.kind,
+  ]);
 }
 
 function modelSignature(models: SnapshotModelContext | undefined): string {

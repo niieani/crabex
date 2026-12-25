@@ -1,5 +1,6 @@
 import type { TransformationExecution } from "../context/transformation.ts";
 import type { HarnessIdentity } from "../context/harness.ts";
+import type { RequestSource } from "./source.ts";
 
 export type CaptureTransport = "http" | "websocket";
 export type CaptureDirection = "client_to_upstream" | "upstream_to_client";
@@ -80,6 +81,8 @@ interface CaptureEventBase {
   sessionId: string;
   sequence: number;
   timestamp: string;
+  /** Absent in captures made before Shared Login traffic was recorded; those are local. */
+  source?: RequestSource;
   transport: CaptureTransport;
   direction: CaptureDirection;
   encoding: CaptureEncoding;

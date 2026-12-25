@@ -7,6 +7,7 @@ import { openProxyConfigStore } from "../config/proxy-config-store.ts";
 import { createSharedLoginApi } from "./api.ts";
 import { openClientKeyStore } from "./client-keys.ts";
 import { startSharedLoginService, type SharedLoginService } from "./service.ts";
+import { testPipeline } from "./test-pipeline.ts";
 
 const SECRET_TOKEN = "chatgpt-access-token";
 const BASE = "http://127.0.0.1:8765/__crabex/api/shared-login";
@@ -35,7 +36,7 @@ async function api() {
       state: () => ({}),
       annotate: (status) => status,
     },
-    upstreamOrigin: "http://127.0.0.1:1",
+    pipeline: await testPipeline("http://127.0.0.1:1"),
     log: () => {},
   });
   closeables.push(service);

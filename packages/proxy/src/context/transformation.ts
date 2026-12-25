@@ -53,6 +53,8 @@ export interface TransformationTelemetry {
   misses: number;
   errors: number;
   matchCount: number;
+  /** Runs by source key: `local` or `client-key:<name>`. */
+  sources: Record<string, number>;
   lastRunAt: string;
 }
 
