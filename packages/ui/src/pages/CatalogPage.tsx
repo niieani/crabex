@@ -22,6 +22,7 @@ import {
   previewSnapshot,
   putTransformations,
 } from "../lib/api.ts";
+import { sourceLabel } from "../lib/request-source.ts";
 import type { Transformation } from "../lib/types.ts";
 
 export function CatalogPage() {
@@ -47,7 +48,7 @@ export function CatalogPage() {
   const filtered = snapshots.filter(
     (item) =>
       (harness === "all" || item.harness.kind === harness) &&
-      `${item.model} ${item.project ?? ""} ${item.sessionId} ${item.harness.kind}`
+      `${item.model} ${item.project ?? ""} ${item.sessionId} ${item.harness.kind} ${sourceLabel(item.source)}`
         .toLowerCase()
         .includes(needle),
   );
@@ -248,7 +249,10 @@ export function CatalogPage() {
                             <strong>{item.model || "Unknown model"}</strong>
                             <small>
                               {item.sessionId.slice(0, 18)}
-                              <span className="text-muted"> / {item.partCount} parts</span>
+                              <span className="text-muted">
+                                {" "}
+                                / {item.partCount} parts / {sourceLabel(item.source)}
+                              </span>
                             </small>
                           </span>
                         </button>

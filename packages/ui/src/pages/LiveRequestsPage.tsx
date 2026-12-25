@@ -3,6 +3,7 @@ import { Radio } from "lucide-react";
 
 import { EmptyState } from "../features/catalog/ContextInspector.tsx";
 import { getLiveRequests } from "../lib/api.ts";
+import { sourceLabel } from "../lib/request-source.ts";
 import type { LiveRequest, LiveRequestState } from "../lib/types.ts";
 
 export function LiveRequestsPage() {
@@ -92,6 +93,7 @@ function RequestCard({ request, active }: { request: LiveRequest; active: boolea
             <StateBadge state={request.state} />
           </div>
           <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 font-mono text-[10px] text-muted">
+            <span>{sourceLabel(request.source)}</span>
             <span>{request.transport}</span>
             {request.routeSlug === undefined ? (
               <span>default route</span>
