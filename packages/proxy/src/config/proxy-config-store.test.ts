@@ -13,7 +13,11 @@ describe("proxy config", () => {
       appsAuthRelay: true,
       local_policy_override: false,
       prefer_flex_targets: true,
-      search_broker: { route: "gpt-6-luna" },
+      search_broker: {
+        route: "gpt-6-luna",
+        sources: ["native", "route"],
+        native_model: "gpt-6-luna",
+      },
       routed_agents: { enabled: false, instructions: "", prefer_native_spawn_models: false },
       shared_login: { enabled: false, listen: "127.0.0.1:8766", refresh: true },
     });
@@ -26,7 +30,11 @@ describe("proxy config", () => {
       appsAuthRelay: false,
       local_policy_override: false,
       prefer_flex_targets: true,
-      search_broker: { route: "gpt-6-luna" },
+      search_broker: {
+        route: "gpt-6-luna",
+        sources: ["native", "route"],
+        native_model: "gpt-6-luna",
+      },
       routed_agents: { enabled: false, instructions: "", prefer_native_spawn_models: false },
       shared_login: { enabled: false, listen: "127.0.0.1:8766", refresh: true },
     });
@@ -42,13 +50,32 @@ describe("proxy config", () => {
       appsAuthRelay: true,
       local_policy_override: false,
       prefer_flex_targets: true,
-      search_broker: { route: "gpt-6-luna" },
+      search_broker: {
+        route: "gpt-6-luna",
+        sources: ["native", "route"],
+        native_model: "gpt-6-luna",
+      },
       routed_agents: { enabled: false, instructions: "", prefer_native_spawn_models: false },
       shared_login: { enabled: false, listen: "127.0.0.1:8766", refresh: true },
     });
     expect(() => parseProxyConfig({ version: 1, search_broker: { route: "" } })).toThrow(
       "search_broker.route",
     );
+    const broker = (value: unknown) => parseProxyConfig({ version: 1, search_broker: value });
+    expect(broker({ route: "search-route" }).search_broker).toEqual({
+      route: "search-route",
+      sources: ["native", "route"],
+      native_model: "gpt-6-luna",
+    });
+    expect(broker({ sources: ["route", "native"] }).search_broker.sources).toEqual([
+      "route",
+      "native",
+    ]);
+    expect(broker({ sources: ["native"] }).search_broker.sources).toEqual(["native"]);
+    for (const sources of [[], ["native", "native"], ["other"], "native"])
+      expect(() => broker({ sources })).toThrow("search_broker.sources");
+    expect(() => broker({ native_model: " " })).toThrow("search_broker.native_model");
+    expect(() => broker(null)).toThrow("search_broker");
     expect(() => parseProxyConfig({ version: 1, appsAuthRelay: "false" })).toThrow("boolean");
     expect(() => parseProxyConfig({ version: 1, routed_agents: { enabled: "yes" } })).toThrow(
       "routed_agents.enabled",

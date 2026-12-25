@@ -27,6 +27,24 @@ export interface ModelCatalogConfig {
   timeout_ms?: number;
 }
 
+/** `native` is the ChatGPT login on the incoming Codex request; `route` is `search_broker.route`. */
+export type SearchBrokerSource = "native" | "route";
+
+export interface SearchBrokerConfig {
+  /** Model route used by the `route` source. */
+  route: string;
+  /** Sources in the order they are tried; one that is left out is never used. */
+  sources: SearchBrokerSource[];
+  /** Model the `native` source asks to search. */
+  native_model: string;
+}
+
+export const DEFAULT_SEARCH_BROKER: Readonly<SearchBrokerConfig> = {
+  route: "gpt-6-luna",
+  sources: ["native", "route"],
+  native_model: "gpt-6-luna",
+};
+
 export interface ProxyConfig {
   version: 1;
   appsAuthRelay: boolean;
@@ -36,7 +54,7 @@ export interface ProxyConfig {
   prefer_flex_targets?: boolean;
   /** Uses Fast for routing while keeping native requests on the default tier. */
   routing_only_fast_mode?: { requirement_fragment_id: string };
-  search_broker: { route: string };
+  search_broker: SearchBrokerConfig;
   routed_agents: {
     enabled: boolean;
     instructions?: string;
@@ -79,12 +97,6 @@ export function parseProxyConfig(value: unknown): ProxyConfig {
     (config.local_policy_override !== undefined &&
       typeof config.local_policy_override !== "boolean") ||
     (config.prefer_flex_targets !== undefined && typeof config.prefer_flex_targets !== "boolean") ||
-    (config.search_broker !== undefined &&
-      (typeof config.search_broker !== "object" ||
-        config.search_broker === null ||
-        Array.isArray(config.search_broker) ||
-        typeof (config.search_broker as Record<string, unknown>).route !== "string" ||
-        !(config.search_broker as { route: string }).route.trim())) ||
     (config.routed_agents !== undefined &&
       (typeof config.routed_agents !== "object" ||
         config.routed_agents === null ||
@@ -92,7 +104,7 @@ export function parseProxyConfig(value: unknown): ProxyConfig {
         typeof (config.routed_agents as Record<string, unknown>).enabled !== "boolean"))
   ) {
     throw new Error(
-      "invalid proxy config: expected version 1, boolean appsAuthRelay, boolean local_policy_override, search_broker.route, and boolean routed_agents.enabled",
+      "invalid proxy config: expected version 1, boolean appsAuthRelay, boolean local_policy_override, and boolean routed_agents.enabled",
     );
   }
   const instructions = (config.routed_agents as { instructions?: unknown } | undefined)
@@ -129,9 +141,7 @@ export function parseProxyConfig(value: unknown): ProxyConfig {
     ...(typeof fragmentId === "string"
       ? { routing_only_fast_mode: { requirement_fragment_id: fragmentId } }
       : {}),
-    search_broker: {
-      route: (config.search_broker as { route: string } | undefined)?.route ?? "gpt-6-luna",
-    },
+    search_broker: parseSearchBroker(config.search_broker),
     routed_agents: {
       enabled: (config.routed_agents as { enabled: boolean } | undefined)?.enabled ?? false,
       instructions: (instructions as string | undefined) ?? "",
@@ -140,6 +150,35 @@ export function parseProxyConfig(value: unknown): ProxyConfig {
     ...(routeSources === undefined ? {} : { route_sources: routeSources }),
     ...(modelCatalog === undefined ? {} : { model_catalog: modelCatalog }),
   };
+}
+
+function parseSearchBroker(value: unknown): SearchBrokerConfig {
+  if (value === undefined) return copySearchBroker(DEFAULT_SEARCH_BROKER);
+  if (typeof value !== "object" || value === null || Array.isArray(value))
+    throw new Error("invalid proxy config: search_broker must be an object");
+  const {
+    route = DEFAULT_SEARCH_BROKER.route,
+    sources = DEFAULT_SEARCH_BROKER.sources,
+    native_model: nativeModel = DEFAULT_SEARCH_BROKER.native_model,
+  } = value as Record<string, unknown>;
+  if (typeof route !== "string" || !route.trim())
+    throw new Error("invalid proxy config: search_broker.route must be a non-empty string");
+  if (typeof nativeModel !== "string" || !nativeModel.trim())
+    throw new Error("invalid proxy config: search_broker.native_model must be a non-empty string");
+  if (
+    !Array.isArray(sources) ||
+    sources.length === 0 ||
+    new Set(sources).size !== sources.length ||
+    !sources.every((source) => source === "native" || source === "route")
+  )
+    throw new Error(
+      'invalid proxy config: search_broker.sources must list "native" and/or "route", each at most once',
+    );
+  return { route, sources: [...sources], native_model: nativeModel };
+}
+
+function copySearchBroker(config: Readonly<SearchBrokerConfig>): SearchBrokerConfig {
+  return { ...config, sources: [...config.sources] };
 }
 
 function parseModelCatalogConfig(value: unknown): ModelCatalogConfig | undefined {
@@ -268,7 +307,7 @@ export async function openProxyConfigStore(path: string): Promise<ProxyConfigSto
     appsAuthRelay: true,
     local_policy_override: false,
     prefer_flex_targets: true,
-    search_broker: { route: "gpt-6-luna" },
+    search_broker: copySearchBroker(DEFAULT_SEARCH_BROKER),
     routed_agents: { enabled: false, instructions: "", prefer_native_spawn_models: false },
     shared_login: { ...DEFAULT_SHARED_LOGIN },
   };
@@ -285,7 +324,7 @@ export async function openProxyConfigStore(path: string): Promise<ProxyConfigSto
       ...(config.routing_only_fast_mode === undefined
         ? {}
         : { routing_only_fast_mode: { ...config.routing_only_fast_mode } }),
-      search_broker: { ...config.search_broker },
+      search_broker: copySearchBroker(config.search_broker),
       routed_agents: { ...config.routed_agents },
       shared_login: { ...config.shared_login },
       ...(config.route_sources === undefined

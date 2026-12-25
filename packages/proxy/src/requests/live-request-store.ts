@@ -1,5 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { brokerFailureSummary, type BrokerFailure } from "../proxy/search-broker.ts";
+import {
+  brokerErrorSummary,
+  failedSourcesSummary,
+  type BrokerResult,
+} from "../proxy/search-broker.ts";
 
 export type LiveRequestState =
   | "routing"
@@ -20,7 +24,8 @@ export interface LiveRequestEvent {
 }
 
 export interface BrokerUsage {
-  route: string;
+  /** Searches answered by each broker source, by label. */
+  served: Record<string, number>;
   calls: number;
   inputTokens: number;
   outputTokens: number;
@@ -118,23 +123,27 @@ export class LiveRequestStore {
 
   recordBroker(
     id: string,
-    route: string,
-    result: { usage: { inputTokens: number; outputTokens: number }; error?: BrokerFailure },
+    result: Pick<BrokerResult, "usage" | "error" | "servedBy" | "failedSources">,
   ): void {
     const current = this.#requests.get(id);
     if (!current) return;
     const previous = current.brokerUsage;
+    const { servedBy, failedSources = [] } = result;
+    const served = { ...previous?.served };
+    if (servedBy !== undefined) served[servedBy] = (served[servedBy] ?? 0) + 1;
     this.update(id, {
       brokerUsage: {
-        route,
+        served,
         calls: (previous?.calls ?? 0) + 1,
         inputTokens: (previous?.inputTokens ?? 0) + result.usage.inputTokens,
         outputTokens: (previous?.outputTokens ?? 0) + result.usage.outputTokens,
         errors: (previous?.errors ?? 0) + (result.error ? 1 : 0),
       },
       detail: result.error
-        ? `Web search broker ${route} failed: ${brokerFailureSummary(result.error)}`
-        : `Web search broker ${route} completed`,
+        ? `Web search failed: ${brokerErrorSummary(result)}`
+        : `Web search served by ${servedBy ?? "broker"}${
+            failedSources.length === 0 ? "" : ` after ${failedSourcesSummary(failedSources)}`
+          }`,
     });
   }
 
@@ -170,7 +179,9 @@ export class LiveRequestStore {
 function cloneRequest(request: LiveRequest): LiveRequest {
   return {
     ...request,
-    ...(request.brokerUsage ? { brokerUsage: { ...request.brokerUsage } } : {}),
+    ...(request.brokerUsage
+      ? { brokerUsage: { ...request.brokerUsage, served: { ...request.brokerUsage.served } } }
+      : {}),
     events: request.events.map((event) => ({ ...event })),
   };
 }

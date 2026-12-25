@@ -40,7 +40,10 @@ const payload = {
 const wire = (value: Json) => `data: ${JSON.stringify(value)}\n\n`;
 const sse = (values: Json[]) =>
   new Response(values.map(wire).join(""), { headers: { "content-type": "text/event-stream" } });
-const context = (route = search) => ({ route, breakers: new TargetBreakers() });
+const context = (route = search) => ({
+  search: { sources: [{ kind: "route" as const, route }], unavailable: [] },
+  breakers: new TargetBreakers(),
+});
 const defer = () => {
   let resolve!: () => void;
   const promise = new Promise<void>((done) => {

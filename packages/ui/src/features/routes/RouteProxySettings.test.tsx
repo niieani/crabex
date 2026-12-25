@@ -12,7 +12,12 @@ const state: ProxyConfigState = {
   version: 1,
   appsAuthRelay: true,
   allowAppsAuthRelay: true,
-  search_broker: { route: "missing-search" },
+  search_broker: {
+    route: "missing-search",
+    sources: ["native", "route"],
+    native_model: "gpt-6-luna",
+  },
+  search_broker_native: { eligible: false, reason: "no ChatGPT login" },
   routed_agents: { enabled: false, prefer_native_spawn_models: false },
 };
 
@@ -46,30 +51,78 @@ afterEach(() => {
   cleanup();
   vi.clearAllMocks();
   state.search_broker.route = "missing-search";
+  state.search_broker_native = { eligible: false, reason: "no ChatGPT login" };
 });
 
-it("shows missing default broker and saves a Responses route selection and native-agent opt-in", async () => {
-  const claude: ModelRouteConfig = {
-    ...broker,
-    api: "anthropic-messages",
-    model: { ...broker.model, slug: "claude" },
-    search_broker_eligibility: {
-      eligible: false,
-      code: "api",
-      reason: 'Search broker route "claude" must use OpenAI Responses.',
-    },
-  };
-  vi.mocked(patchProxyConfig).mockImplementation(async (update) => ({ ...state, ...update }));
+const claude: ModelRouteConfig = {
+  ...broker,
+  api: "anthropic-messages",
+  model: { ...broker.model, slug: "claude" },
+  effective_tool_policy: { ...broker.effective_tool_policy!, web_search: "broker" },
+  search_broker_eligibility: {
+    eligible: false,
+    code: "api",
+    reason: 'Search broker route "claude" must use OpenAI Responses.',
+  },
+};
+
+function renderSettings(routes: ModelRouteConfig[]) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
   render(
     <QueryClientProvider client={client}>
-      <RouteProxySettings routes={[broker, claude]} />
+      <RouteProxySettings routes={routes} />
     </QueryClientProvider>,
   );
+}
+
+it.each<[string, ModelRouteConfig[]]>([
+  ["there are no routes", []],
+  ["no route uses a broker", [broker]],
+  ["the only broker user is disabled", [{ ...claude, enabled: false }]],
+  ["the only broker user has an override", [{ ...claude, search_broker: { route: "other" } }]],
+])("raises no broker alert when %s", async (_name, routes) => {
+  renderSettings(routes);
+  await screen.findByLabelText("Default broker route");
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+it("alerts for a broker user only when no source in the order is usable", async () => {
+  renderSettings([claude]);
+  const alert = await screen.findByRole("alert");
+  expect(alert.textContent).toContain("no ChatGPT login");
+  expect(alert.textContent).toContain('"missing-search" is missing');
+  cleanup();
+  state.search_broker_native = { eligible: true };
+  renderSettings([claude]);
+  await screen.findByLabelText("Default broker route");
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+it("saves a changed source order", async () => {
+  vi.mocked(patchProxyConfig).mockResolvedValue(state);
+  renderSettings([]);
+  const order = (await screen.findByLabelText("Web search broker order")) as HTMLSelectElement;
+  expect(order.value).toBe("native,route");
+  expect(order.options).toHaveLength(4);
+  fireEvent.change(order, { target: { value: "route,native" } });
+  await waitFor(() =>
+    expect(vi.mocked(patchProxyConfig).mock.calls[0]?.[0]).toEqual({
+      search_broker: { sources: ["route", "native"] },
+    }),
+  );
+});
+
+it("shows missing default broker and saves a Responses route selection and native-agent opt-in", async () => {
+  vi.mocked(patchProxyConfig).mockImplementation(async (update) => ({
+    ...state,
+    ...update,
+    search_broker: { ...state.search_broker, ...update.search_broker },
+  }));
+  renderSettings([broker, claude]);
   expect((await screen.findByRole("alert")).textContent).toContain('"missing-search" is missing');
-  const select = screen.getByLabelText("Default web search broker");
+  const select = screen.getByLabelText("Default broker route");
   expect([...select.querySelectorAll("option")].map((option) => option.value)).toEqual([
     "missing-search",
     "gpt-6-luna",
@@ -143,13 +196,8 @@ it("keeps a saved ineligible default visible and offers only eligible routes", a
       reason: 'Search broker route "unauthorized" has no usable authorization.',
     },
   };
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  render(
-    <QueryClientProvider client={client}>
-      <RouteProxySettings routes={[legacy, disabled, unauthorized, broker]} />
-    </QueryClientProvider>,
-  );
-  const select = await screen.findByLabelText("Default web search broker");
+  renderSettings([legacy, disabled, unauthorized, broker, claude]);
+  const select = await screen.findByLabelText("Default broker route");
   expect((select as HTMLSelectElement).value).toBe("legacy-fireworks");
   expect([...select.querySelectorAll("option")].map((option) => option.value)).toEqual([
     "legacy-fireworks",

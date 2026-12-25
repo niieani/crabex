@@ -139,7 +139,7 @@ export interface LiveRequest {
   status?: number;
   detail?: string;
   brokerUsage?: {
-    route: string;
+    served: Record<string, number>;
     calls: number;
     inputTokens: number;
     outputTokens: number;
@@ -420,6 +420,16 @@ export interface UsageLedgerResponse {
   days: Record<string, Record<string, ModelUsageEntry>>;
 }
 
+export type SearchBrokerSource = "native" | "route";
+
+export interface SearchBrokerConfig {
+  route: string;
+  sources: SearchBrokerSource[];
+  native_model: string;
+}
+
+export type NativeSearchEligibility = { eligible: true } | { eligible: false; reason: string };
+
 export interface ProxyConfigState {
   path: string;
   version: 1;
@@ -428,7 +438,9 @@ export interface ProxyConfigState {
   allowAppsAuthRelay: boolean;
   local_policy_override?: boolean;
   prefer_flex_targets?: boolean;
-  search_broker: { route: string };
+  search_broker: SearchBrokerConfig;
+  /** Read-only: whether the native Codex login can serve searches. */
+  search_broker_native: NativeSearchEligibility;
   routed_agents: {
     enabled: boolean;
     instructions?: string;

@@ -6,7 +6,13 @@ import { sanitizeMixedProviderHistory } from "./mixed-provider-history.ts";
 import { NativeRoutedAgentsBridge, type RoutedAgentRegistry } from "./native-routed-agents.ts";
 import { httpPayloadFor } from "./responses-bridge.ts";
 import { createResponsesToolBridge, type ResponsesToolBridge } from "./responses-tool-bridge.ts";
-import { brokerRouteFor, needsSearchBroker } from "./search-broker.ts";
+import type { SearchBrokerConfig } from "../config/proxy-config-store.ts";
+import {
+  needsSearchBroker,
+  resolveSearchBroker,
+  type NativeSearchLogin,
+  type SearchBroker,
+} from "./search-broker.ts";
 import {
   prepareStoredRequest,
   storedResponseKey,
@@ -33,7 +39,12 @@ export interface RoutedRequestContext {
     callerPath?: string;
     instructions?: string;
   };
-  defaultBrokerRoute?: string;
+  searchBroker?: {
+    config?: SearchBrokerConfig;
+    /** The request's own ChatGPT login, for the broker's native source only. */
+    login?: NativeSearchLogin;
+    observedModelsBody?: unknown;
+  };
   localWarmup?: boolean;
   storedResponses: StoredResponseRegistry;
   fallbackStoredResponse?: StoredResponseState;
@@ -51,7 +62,7 @@ export type RoutedRequestPreparation =
   | ({
       kind: "ready";
       authorization: string;
-      brokerRoute?: ModelRoute;
+      searchBroker?: SearchBroker;
       translatedPayload: Payload;
       translated: boolean;
       toolBridge?: ResponsesToolBridge;
@@ -114,15 +125,11 @@ export function prepareRoutedRequest(context: RoutedRequestContext): RoutedReque
   if (context.localWarmup && payload.generate === false) return { kind: "warmup", ...preflight };
 
   let authorization: string;
-  let brokerRoute: ModelRoute | undefined;
+  let searchBroker: SearchBroker | undefined;
   try {
     authorization = authorizationFor(route, process.env);
-    brokerRoute = needsSearchBroker(route, agentPayload.tools)
-      ? brokerRouteFor(
-          context.routes,
-          route.searchBrokerRoute ?? context.defaultBrokerRoute ?? "gpt-6-luna",
-          route.model.slug,
-        )
+    searchBroker = needsSearchBroker(route, agentPayload.tools)
+      ? resolveSearchBroker({ route, routes: context.routes, ...context.searchBroker })
       : undefined;
   } catch (error) {
     return { kind: "failed", phase: "upstream", error, ...preflight };
@@ -192,7 +199,7 @@ export function prepareRoutedRequest(context: RoutedRequestContext): RoutedReque
       kind: "ready",
       ...preflight,
       authorization,
-      ...(brokerRoute === undefined ? {} : { brokerRoute }),
+      ...(searchBroker === undefined ? {} : { searchBroker }),
       translatedPayload,
       translated:
         toolBridge !== undefined ||

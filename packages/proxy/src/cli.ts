@@ -180,6 +180,8 @@ async function main(): Promise<void> {
   const sharedLoginHome = options.sharedLoginCodexHome ?? dirname(options.codexConfigPath);
   const sharedLoginLog = (line: string) => process.stderr.write(`[shared-login] ${line}\n`);
   const sharedLoginSource = createCodexHomeLogin(sharedLoginHome);
+  let nativeLoginSeen = false;
+  const codexLogin = createCodexHomeLogin(dirname(options.codexConfigPath));
   const sharedLogin = await startSharedLoginService({
     config: proxyConfig,
     keys: await openClientKeyStore(options.clientKeysPath),
@@ -230,6 +232,9 @@ async function main(): Promise<void> {
     breakers: targetBreakers,
     stats: statsStore,
     liveRequests,
+    onNativeLogin: () => {
+      nativeLoginSeen = true;
+    },
     project: options.project,
     localApi: createLocalApi({
       browserWorkaround,
@@ -248,6 +253,12 @@ async function main(): Promise<void> {
       breakers: targetBreakers,
       stats: statsStore,
       requests: liveRequests,
+      hasNativeLogin: async () => {
+        if (nativeLoginSeen) return true;
+        const { state } = await codexLogin.status();
+        // Codex renews an expired login the next time it runs.
+        return state === "ready" || state === "expired";
+      },
       codexConfig: createCodexConfigManager({
         configPath: options.codexConfigPath,
         proxyOrigin,

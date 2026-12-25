@@ -840,7 +840,7 @@ describe("Gemini brokered web search, auth headers, compaction, and proxy integr
     });
 
     const fetchFn = geminiFetch(geminiRoute, key, undefined, false, {
-      route: brokerRoute,
+      search: { sources: [{ kind: "route", route: brokerRoute }], unavailable: [] },
       breakers: new TargetBreakers(),
     });
     const res = await fetchFn(responseTargetUrl(geminiRoute, ""), {
@@ -1445,7 +1445,7 @@ describe("Gemini brokered web search, auth headers, compaction, and proxy integr
     });
 
     const fetchFn = geminiFetch(geminiRoute, key, undefined, false, {
-      route: brokerRoute,
+      search: { sources: [{ kind: "route", route: brokerRoute }], unavailable: [] },
       breakers: new TargetBreakers(),
     });
     const res = await fetchFn(responseTargetUrl(geminiRoute, ""), {
@@ -1549,7 +1549,7 @@ describe("Gemini brokered web search, auth headers, compaction, and proxy integr
 
       expect(brokerRouteEligibility(brokerRoute, process.env)).toEqual({ eligible: true });
       const result = await runSearchBroker(
-        brokerRoute,
+        { sources: [{ kind: "route", route: brokerRoute }], unavailable: [] },
         "bun runtime homepage",
         new TargetBreakers(),
       );

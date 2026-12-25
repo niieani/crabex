@@ -2,7 +2,7 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
-import type { ModelRouteConfig, ToolPolicy } from "../../lib/types.ts";
+import type { ModelRouteConfig, ProxyConfigState, ToolPolicy } from "../../lib/types.ts";
 import { RouteCapabilities } from "./RouteCapabilities.tsx";
 
 const responsePolicy: ToolPolicy = {
@@ -40,6 +40,16 @@ function route(slug = "glm-5.3-flash"): ModelRouteConfig {
   };
 }
 
+/** No usable login, so an issue with the broker route is visible. */
+const proxyConfig: Pick<ProxyConfigState, "search_broker" | "search_broker_native"> = {
+  search_broker: {
+    route: "gpt-6-luna",
+    sources: ["native", "route"],
+    native_model: "gpt-6-luna",
+  },
+  search_broker_native: { eligible: false, reason: "no ChatGPT login" },
+};
+
 afterEach(cleanup);
 
 describe("route capability controls", () => {
@@ -53,7 +63,7 @@ describe("route capability controls", () => {
       <RouteCapabilities
         route={configured}
         routes={[configured]}
-        defaultBroker="gpt-6-luna"
+        proxyConfig={proxyConfig}
         pending={false}
         onUpdate={onUpdate}
       />,
@@ -92,7 +102,7 @@ describe("route capability controls", () => {
       <RouteCapabilities
         route={legacy}
         routes={[legacy]}
-        defaultBroker="gpt-6-luna"
+        proxyConfig={proxyConfig}
         pending={false}
         onUpdate={onUpdate}
       />,
@@ -123,7 +133,7 @@ describe("route capability controls", () => {
         <RouteCapabilities
           route={legacy}
           routes={[legacy]}
-          defaultBroker="gpt-6-luna"
+          proxyConfig={proxyConfig}
           pending={false}
           onUpdate={vi.fn()}
         />,
@@ -148,7 +158,7 @@ describe("route capability controls", () => {
       <RouteCapabilities
         route={configured}
         routes={[configured]}
-        defaultBroker="gpt-6-luna"
+        proxyConfig={proxyConfig}
         pending={false}
         onUpdate={onUpdate}
       />,
@@ -187,14 +197,17 @@ describe("route capability controls", () => {
       <RouteCapabilities
         route={claude}
         routes={[claude, broker]}
-        defaultBroker="missing-search"
+        proxyConfig={{
+          ...proxyConfig,
+          search_broker: { ...proxyConfig.search_broker, route: "missing-search" },
+        }}
         pending={false}
         onUpdate={onUpdate}
       />,
     );
     fireEvent.click(screen.getByText("Tools, search, and agents"));
     expect(screen.getByRole("alert").textContent).toContain('"missing-search" is missing');
-    fireEvent.change(screen.getByLabelText("Search broker override"), {
+    fireEvent.change(screen.getByLabelText("Search broker route override"), {
       target: { value: "gpt-6-luna" },
     });
     expect(onUpdate).toHaveBeenCalledWith({ ...claude, search_broker: { route: "gpt-6-luna" } });
@@ -231,13 +244,13 @@ describe("route capability controls", () => {
       <RouteCapabilities
         route={claude}
         routes={[claude, legacy, eligible]}
-        defaultBroker="gpt-6-luna"
+        proxyConfig={proxyConfig}
         pending={false}
         onUpdate={vi.fn()}
       />,
     );
     fireEvent.click(screen.getByText("Tools, search, and agents"));
-    const select = screen.getByLabelText("Search broker override");
+    const select = screen.getByLabelText("Search broker route override");
     expect((select as HTMLSelectElement).value).toBe("legacy-fireworks");
     expect([...select.querySelectorAll("option")].map((option) => option.value)).toEqual([
       "inherit",
@@ -245,5 +258,30 @@ describe("route capability controls", () => {
       "gpt-6-luna",
     ]);
     expect(screen.getByRole("alert").textContent).toContain("effective: omit");
+  });
+
+  it("needs only one usable source and shows the effective order", () => {
+    const claude = route("claude");
+    claude.api = "anthropic-messages";
+    claude.effective_tool_policy = { ...responsePolicy, web_search: "broker" };
+    const props = { route: claude, routes: [claude], pending: false, onUpdate: vi.fn() };
+    const view = render(
+      <RouteCapabilities
+        {...props}
+        proxyConfig={{ ...proxyConfig, search_broker_native: { eligible: true } }}
+      />,
+    );
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByText(/Codex login, then gpt-6-luna/)).toBeTruthy();
+    view.rerender(
+      <RouteCapabilities
+        {...props}
+        proxyConfig={{
+          search_broker: { ...proxyConfig.search_broker, sources: ["route"] },
+          search_broker_native: { eligible: true },
+        }}
+      />,
+    );
+    expect(screen.getByRole("alert").textContent).toContain('"gpt-6-luna" is missing');
   });
 });

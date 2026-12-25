@@ -2,8 +2,15 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 
 import { getProxyConfig, patchProxyConfig } from "../../lib/api.ts";
-import type { ModelRouteConfig } from "../../lib/types.ts";
-import { brokerRouteIssue, BrokerRouteOptions } from "./RouteCapabilities.tsx";
+import type { ModelRouteConfig, SearchBrokerSource } from "../../lib/types.ts";
+import { BrokerRouteOptions, searchBrokerIssue, usesSearchBroker } from "./RouteCapabilities.tsx";
+
+const SOURCE_ORDERS = [
+  { value: "native,route", label: "Codex login, then broker route" },
+  { value: "route,native", label: "Broker route, then Codex login" },
+  { value: "native", label: "Codex login only" },
+  { value: "route", label: "Broker route only" },
+];
 
 export function RouteProxySettings({ routes }: { routes: ModelRouteConfig[] }) {
   const [instructions, setInstructions] = useState("");
@@ -23,14 +30,45 @@ export function RouteProxySettings({ routes }: { routes: ModelRouteConfig[] }) {
   if (query.isError)
     return <p className="mb-4 text-xs text-danger">Proxy settings: {query.error.message}</p>;
   if (!state) return null;
-  const brokerIssue = brokerRouteIssue(state.search_broker.route, routes);
+  const defaultBrokerUsed = routes.some(
+    (route) =>
+      (route.enabled ?? true) && route.search_broker === undefined && usesSearchBroker(route),
+  );
+  const brokerIssue = defaultBrokerUsed
+    ? searchBrokerIssue(state.search_broker, state.search_broker_native, routes)
+    : undefined;
   return (
     <section className="mb-6 rounded-xl border border-line bg-panel p-4">
       <h3 className="text-sm font-semibold">Route-wide settings</h3>
       <div className="mt-4 grid gap-4 xl:grid-cols-2">
         <div>
-          <label htmlFor="default-search-broker" className="text-xs font-semibold">
-            Default web search broker
+          <label htmlFor="search-broker-sources" className="text-xs font-semibold">
+            Web search broker order
+          </label>
+          <select
+            id="search-broker-sources"
+            className="input mt-2 text-xs"
+            value={state.search_broker.sources.join(",")}
+            disabled={mutation.isPending}
+            onChange={(event) =>
+              mutation.mutate({
+                search_broker: { sources: event.target.value.split(",") as SearchBrokerSource[] },
+              })
+            }
+          >
+            {SOURCE_ORDERS.map(({ value, label }) => (
+              <option key={value} value={value}>
+                {label}
+              </option>
+            ))}
+          </select>
+          <p className="mt-2 text-[11px] leading-5 text-muted">
+            Applies to every route with web_search: broker. The next source is tried when one is
+            unavailable or out of quota. Searches through the Codex login use{" "}
+            {state.search_broker.native_model} and count against your ChatGPT plan.
+          </p>
+          <label htmlFor="default-search-broker" className="mt-4 block text-xs font-semibold">
+            Default broker route
           </label>
           <select
             id="default-search-broker"
@@ -42,9 +80,8 @@ export function RouteProxySettings({ routes }: { routes: ModelRouteConfig[] }) {
             <BrokerRouteOptions routes={routes} selected={state.search_broker.route} />
           </select>
           <p className="mt-2 text-[11px] leading-5 text-muted">
-            Routes with web_search: broker use this OpenAI Responses (web_search: pass) or Gemini
-            (web_search: translate) route unless they set an override. Default: gpt-6-luna. The
-            broker route must be enabled and authorized.
+            The OpenAI Responses (web_search: pass) or Gemini (web_search: translate) route used as
+            the broker route, unless a route sets an override. It must be enabled and authorized.
           </p>
           {brokerIssue ? (
             <p
