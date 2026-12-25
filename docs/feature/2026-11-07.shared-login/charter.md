@@ -16,8 +16,8 @@ search on the subscription, while every other backend route is refused.
 ## Settled decisions
 
 - Name: **Shared Login**; credentials are **Client Keys**. "Gateway" already means upstream routes.
-- Separate listener; the UI and local API never appear on it. No captures, routes, or
-  Transformations apply to its traffic, so client prompts are not stored or parsed by the catalog.
+- Separate listener; the UI and local API never appear on it. (Originally its traffic also bypassed
+  captures, routes and Transformations. It now goes through the shared pipeline; see `work.md`.)
 - Path allowlist, not a denylist. Hosted `mcp`/connector tools in request bodies are refused.
 - Crabex reads the login's `auth.json` and never handles the refresh token. Renewal is delegated
   to `codex app-server` on the same Codex home, only in the login's last day, after rereading it

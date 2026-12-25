@@ -9,6 +9,9 @@ changed them. Open the UI (`http://127.0.0.1:8765` by default) to browse them.
 Captures are append-only NDJSON files under `.crabex/captures` with mode `0600`.
 Request headers are never recorded.
 
+Each event names its source: this machine, or the [Shared Login](shared-login.md) Client Key it came
+through. Captures from before sources were recorded load as local.
+
 New captures retain full payloads only through the first ordinary user message
 in a Probe. Later client and upstream events retain metadata—protocol fields,
 message roles and stable harness classifications, payload size, usage, and
@@ -19,10 +22,10 @@ captures from another directory, start the proxy with an explicit
 `--captures <dir>`.
 
 The Captures page uses a lightweight live index and fetches full content only
-when opened. Search by model, project, or session; filter by harness; pause live
+when opened. Search by model, project, session, or source; filter by harness; pause live
 updates; or step between captures. **Preview rules** applies the current
 transformation set on demand. The retained catalog keeps the newest three
-snapshots per model/project/harness combination, up to 50 overall; raw captures
+snapshots per source/model/project/harness combination, up to 50 overall; raw captures
 are unaffected.
 
 ## Retention
@@ -37,7 +40,8 @@ Snapshots already in the catalog outlive their capture file, though **Preview
 rules** needs the raw capture. Stats are recorded as traffic happens and are
 kept in `stats.json` indefinitely, including a daily per-model token ledger
 (responses, input, cached, output, and reasoning tokens) served at
-`GET /__crabex/api/usage`. **Reset counters** on the Model routes page clears
+`GET /__crabex/api/usage`. Tokens are counted per source, and route and transformation counters
+carry a count per source. **Reset counters** on the Model routes page clears
 route counters but keeps that ledger.
 
 ## Run a smoke Probe
