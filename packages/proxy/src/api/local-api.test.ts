@@ -145,6 +145,33 @@ describe("local context API", () => {
       (await api.handle(update({ version: 1, search_broker: { route: "search-route" } })))?.status,
     ).toBe(200);
     expect(proxyConfig.get().search_broker.route).toBe("search-route");
+    const reordered = await api.handle(
+      update({ version: 1, search_broker: { sources: ["route", "native"] } }),
+    );
+    expect(await reordered?.json()).toMatchObject({
+      search_broker: { route: "search-route", sources: ["route", "native"] },
+      search_broker_native: { eligible: false, reason: "no ChatGPT login" },
+    });
+    expect((await api.handle(update({ version: 1, search_broker: { sources: [] } })))?.status).toBe(
+      400,
+    );
+    const nativeStatus = async (slug: string) =>
+      (
+        await createLocalApi({
+          ...options,
+          hasNativeLogin: async () => true,
+          upstreamCache: {
+            ...options.upstreamCache,
+            get: () => ({ models: { fetchedAt: "now", body: { models: [{ slug }] } } }),
+          },
+        }).handle(new Request(url))
+      )?.json();
+    expect(await nativeStatus("gpt-6-luna")).toMatchObject({
+      search_broker_native: { eligible: true },
+    });
+    expect(await nativeStatus("another-model")).toMatchObject({
+      search_broker_native: { eligible: false },
+    });
     expect(
       (await api.handle(update({ version: 1, routed_agents: { enabled: true } })))?.status,
     ).toBe(200);

@@ -10,7 +10,7 @@ Configure a route in the Model routes page or `model-routes.json`. The page show
 | ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `pass`      | Forward the declaration unchanged. The upstream must support it.                                                                                                                                                                                                                                      |
 | `translate` | Adapt the declaration, calls, results, streams, and replay. Available for `custom` and `tool_search` on HTTP Responses routes, for Anthropic function/namespace/custom and `tool_search`, and for Gemini function/namespace/custom, `tool_search`, and native Google Search grounding (`web_search`). |
-| `broker`    | Execute Anthropic or Gemini `web_search` through a configured Responses route.                                                                                                                                                                                                                        |
+| `broker`    | Execute Anthropic or Gemini `web_search` through the Codex login or a configured route.                                                                                                                                                                                                               |
 | `omit`      | Remove the declaration and matching typed `tool_choice`; log and record the omission on the request.                                                                                                                                                                                                  |
 | `reject`    | Fail the request with an error naming the route and tool type.                                                                                                                                                                                                                                        |
 
@@ -40,7 +40,30 @@ On HTTP Responses routes, `custom: "translate"` wraps a custom declaration as a 
 
 A Fireworks route verified for native search can set `web_search: "pass"`. The proxy forwards `external_web_access` and `indexed_web_access` as supplied. The provider accepted the tested live, cached, and indexed forms; that does not prove it applies Codex's freshness or indexing semantics. The observed answer contained URLs but no `url_citation` annotations. Fireworks also returned a completion-only `tool_output` source item that Codex ignores. The proxy does not invent citation offsets.
 
-For Anthropic or Gemini brokered search, set `web_search: "broker"` and choose an enabled, authorized Responses route with effective `web_search: "pass"`. The proxy-wide `search_broker.route` defaults to `gpt-6-luna`; an Anthropic or Gemini route may override it. The API and UI show whether a chosen route is eligible. A missing or unusable broker fails visibly when search is requested. The proxy calls the broker directly with low reasoning effort, a 45-second timeout, at most three search rounds and six calls per response. Search calls appear in Codex's stream while the model continues writing. Broker usage and status are recorded separately from model response usage. Broker errors returned to the model and shown in live activity contain a proxy code and HTTP status, without upstream error bodies. Broker URLs/titles can accompany the search event; offsets into the model's answer are never fabricated.
+For Anthropic or Gemini brokered search, set `web_search: "broker"`. The proxy-wide `search_broker` setting lists the sources to use, in order:
+
+```json
+{
+  "search_broker": {
+    "sources": ["native", "route"],
+    "route": "gpt-6-luna",
+    "native_model": "gpt-6-luna"
+  }
+}
+```
+
+- `native` searches with the ChatGPT login on the incoming Codex request, using `native_model`. It is unavailable when the request carries no ChatGPT login, or when the account's observed model list lacks that model. These searches count against the ChatGPT plan.
+- `route` searches through the model route named by `route`, with that route's own key. The route must be enabled, authorized, and either a Responses route with effective `web_search: "pass"` or a Gemini route with `web_search: "translate"`. An Anthropic or Gemini route may name another one in its own `search_broker.route`; the order stays proxy-wide.
+
+The values above are the defaults, and each one may be omitted. Reverse `sources` to prefer the route, or list only one source to never use the other. The order can also be changed under **Model routes → Route-wide settings** and through the proxy config API.
+
+The next source is tried when one is unavailable, times out, cannot be reached, refuses its credential (401), or fails in a way that route failover covers, such as a quota or rate limit. A ChatGPT quota error also opens the same breaker that native-first routes use, so later searches skip the login until it resets. A client abort or a request refused as invalid (such as 400) does not move on. The login is sent only to the native upstream, and a route's key only to that route.
+
+A request that declares web search fails visibly when no source in the order is usable, and the error names each source with its reason. The UI warns about the default broker only when an enabled route relies on it and no source is usable. It counts the login as available once a Codex request has carried one, or when the host's Codex home holds one.
+
+**Upgrading:** configs that set only `search_broker.route` keep working but gain the login as their first source. Set `"sources": ["route"]` to keep searching only through the route.
+
+The proxy calls each source with low reasoning effort and a 45-second timeout, with at most three search rounds and six calls per response. Search calls appear in Codex's stream while the model continues writing. Broker usage, and which source served each search, are recorded separately from model response usage. Broker errors returned to the model and shown in live activity name each source tried with a proxy code and HTTP status, without upstream error bodies. Broker URLs/titles can accompany the search event; offsets into the model's answer are never fabricated.
 
 For Gemini native Google Search grounding, set `web_search: "translate"` instead of `"broker"`. When Codex declares `web_search` (and `external_web_access` is not `false`), the Gemini adapter sends `{ googleSearch: {} }` alongside any `functionDeclarations` (with `toolConfig.includeServerSideToolInvocations: true` when function declarations are present) and skips the search broker loop. Returned `groundingMetadata` (`webSearchQueries` and `groundingChunks`) is emitted as a completed `web_search_call` output item with queries and source URLs; citation offsets into assistant text are never fabricated.
 
@@ -50,11 +73,11 @@ A route's `handoff_class` is `plaintext` or `native-encrypted`. Anthropic and Re
 
 A plaintext-class route removes Codex's encrypted annotation from outbound collaboration message parameters, marks its calls `encrypted_function_args: []`, and presents readable `agent_message` items as user messages preserving sender and recipient. It refuses an unreadable encrypted task with 422 on HTTP or the bridged WebSocket path. A native-encrypted route forwards the original declaration and encrypted agent messages. The native ChatGPT passthrough keeps its reserved encrypted collaboration tools.
 
-| Route pattern                                                           | Starting settings                                                                                                              |
-| ----------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
-| OpenAI Responses gateway proven to read native collaboration ciphertext | `handoff_class: "native-encrypted"`; keep native tool declarations on `pass`.                                                  |
-| Fireworks Responses route using stored continuation                     | `handoff_class: "plaintext"`, `custom: "translate"`, `tool_search: "translate"`; set `web_search: "pass"` only where verified. |
-| Anthropic Messages route                                                | `handoff_class: "plaintext"`, `tool_search: "translate"`, and `web_search: "broker"` with an eligible Responses broker.        |
+| Route pattern                                                           | Starting settings                                                                                                               |
+| ----------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| OpenAI Responses gateway proven to read native collaboration ciphertext | `handoff_class: "native-encrypted"`; keep native tool declarations on `pass`.                                                   |
+| Fireworks Responses route using stored continuation                     | `handoff_class: "plaintext"`, `custom: "translate"`, `tool_search: "translate"`; set `web_search: "pass"` only where verified.  |
+| Anthropic Messages route                                                | `handoff_class: "plaintext"`, `tool_search: "translate"`, and `web_search: "broker"` with the Codex login or an eligible route. |
 
 To let a native parent reach plaintext-class routes, enable proxy-wide `routed_agents` (off by default):
 

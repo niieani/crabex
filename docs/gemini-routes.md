@@ -77,7 +77,7 @@ Function calls, parallel calls, namespaces, and custom/freeform tools
 unwrapped on response. Hosted tools follow the route policy: `web_search` and
 `tool_search` default to `"reject"`, while `tool_search: "translate"`,
 `web_search: "translate"` (native Google Search grounding), and
-`web_search: "broker"` (using a configured OpenAI Responses broker route) are
+`web_search: "broker"` (using the Codex login, a configured broker route, or both) are
 supported.
 
 With `web_search: "translate"`, a declared `web_search` tool (unless
@@ -88,7 +88,7 @@ declarations. Returned `groundingMetadata` (`webSearchQueries` and
 `groundingChunks`) is emitted as a single completed Codex `web_search_call`
 output item without fabricating citation offsets into assistant text, and skips
 the search broker loop. Use `web_search: "broker"` instead when you want to
-delegate search to an OpenAI Responses route. See
+delegate search to the Codex login or a broker route. See
 [Codex tool compatibility](codex-tool-compatibility.md).
 
 Base64 PNG, JPEG, GIF, and WebP images are translated to Gemini `inlineData`

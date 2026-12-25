@@ -22,7 +22,7 @@ vi.mock("../lib/api.ts", () => ({
         status: 422,
         detail: "Unreadable encrypted_content in agent_message; enable routed_agents",
         brokerUsage: {
-          route: "gpt-6-luna",
+          served: { "Native login (gpt-6-luna)": 1 },
           calls: 1,
           inputTokens: 120,
           outputTokens: 45,
@@ -53,5 +53,7 @@ it("shows omitted tools, a refusal error, and broker usage in the live inspector
   );
   expect(await screen.findByText("Omitted tool types: namespace, other")).toBeTruthy();
   expect(screen.getByRole("alert").textContent).toContain("Unreadable encrypted_content");
-  expect(screen.getByText(/Web search broker gpt-6-luna/).textContent).toContain("120 in / 45 out");
+  expect(screen.getByText(/Native login \(gpt-6-luna\) ×1/).textContent).toContain(
+    "120 in / 45 out",
+  );
 });

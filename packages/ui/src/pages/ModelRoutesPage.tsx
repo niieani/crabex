@@ -24,6 +24,7 @@ import type {
   ModelDefinition,
   ModelRouteConfig,
   ModelRouteSet,
+  ProxyConfigState,
   RouteSourceStatus,
   RoutingTelemetry,
 } from "../lib/types.ts";
@@ -232,7 +233,7 @@ export function ModelRoutesPage() {
                 onMoveDown={() => move(index, 1)}
                 envSet={envQuery.data?.[route.authorization_env]}
                 routes={set.routes}
-                defaultBroker={proxyQuery.data?.search_broker.route ?? "gpt-6-luna"}
+                proxyConfig={proxyQuery.data}
                 preferFlexTargets={proxyQuery.data?.prefer_flex_targets ?? true}
                 breakerUntil={breakerUntilFor(route, openBreakers)}
                 openBreakers={openBreakers}
@@ -473,7 +474,7 @@ function RouteCard({
   nativeSpawnLimit,
   envSet,
   routes,
-  defaultBroker,
+  proxyConfig,
   preferFlexTargets,
   breakerUntil,
   openBreakers,
@@ -494,7 +495,7 @@ function RouteCard({
   nativeSpawnLimit: number;
   envSet?: boolean;
   routes: ModelRouteConfig[];
-  defaultBroker: string;
+  proxyConfig: ProxyConfigState | undefined;
   preferFlexTargets: boolean;
   breakerUntil?: string;
   openBreakers: Record<string, string>;
@@ -789,7 +790,7 @@ function RouteCard({
           <RouteCapabilities
             route={route}
             routes={routes}
-            defaultBroker={defaultBroker}
+            proxyConfig={proxyConfig}
             pending={pending || route.source !== undefined}
             onUpdate={onUpdate}
           />

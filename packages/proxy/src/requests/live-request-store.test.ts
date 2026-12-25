@@ -11,22 +11,27 @@ describe("LiveRequestStore", () => {
       routeSlug: "claude-test",
       upstream: "https://gateway.example/anthropic/v1/messages",
     });
-    store.recordBroker(id, "gpt-6-luna", {
+    store.recordBroker(id, {
       usage: { inputTokens: 10, outputTokens: 3 },
+      servedBy: 'Route "gpt-6-luna"',
+      failedSources: [{ source: "Native login (gpt-6-luna)", reason: "HTTP 429 (http_error)" }],
     });
-    store.recordBroker(id, "gpt-6-luna", {
+    expect(store.snapshot().active[0]?.detail).toBe(
+      'Web search served by Route "gpt-6-luna" after Native login (gpt-6-luna): HTTP 429 (http_error)',
+    );
+    store.recordBroker(id, {
       usage: { inputTokens: 4, outputTokens: 0 },
       error: { code: "timeout" },
     });
     expect(store.snapshot().active[0]).toMatchObject({
       brokerUsage: {
-        route: "gpt-6-luna",
+        served: { 'Route "gpt-6-luna"': 1 },
         calls: 2,
         inputTokens: 14,
         outputTokens: 3,
         errors: 1,
       },
-      detail: "Web search broker gpt-6-luna failed: timeout",
+      detail: "Web search failed: timeout",
     });
   });
 

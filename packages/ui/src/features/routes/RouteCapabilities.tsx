@@ -1,4 +1,11 @@
-import type { ModelRouteConfig, ToolAction, ToolPolicyKey } from "../../lib/types.ts";
+import type {
+  ModelRouteConfig,
+  NativeSearchEligibility,
+  ProxyConfigState,
+  SearchBrokerConfig,
+  ToolAction,
+  ToolPolicyKey,
+} from "../../lib/types.ts";
 
 const TOOL_KEYS: ToolPolicyKey[] = [
   "function",
@@ -18,12 +25,39 @@ const TOOL_LABELS: Record<ToolPolicyKey, string> = {
   other: "Other / unknown",
 };
 
-export function brokerRouteIssue(slug: string, routes: ModelRouteConfig[]): string | undefined {
+function brokerRouteIssue(slug: string, routes: ModelRouteConfig[]): string | undefined {
   const broker = routes.find((route) => route.model.slug === slug);
   if (!broker) return `Search broker route "${slug}" is missing.`;
   const eligibility = broker.search_broker_eligibility;
   if (eligibility?.eligible === true) return undefined;
   return eligibility?.reason ?? `Search broker route "${slug}" eligibility is unavailable.`;
+}
+
+/** Undefined while any source in the configured order can serve a search. */
+export function searchBrokerIssue(
+  broker: Pick<SearchBrokerConfig, "route" | "sources">,
+  native: NativeSearchEligibility,
+  routes: ModelRouteConfig[],
+): string | undefined {
+  const issues: string[] = [];
+  for (const source of broker.sources) {
+    const issue =
+      source === "route"
+        ? brokerRouteIssue(broker.route, routes)
+        : native.eligible
+          ? undefined
+          : `Codex login is unavailable: ${native.reason}.`;
+    if (issue === undefined) return undefined;
+    issues.push(issue);
+  }
+  return issues.join(" ");
+}
+
+export function usesSearchBroker(route: ModelRouteConfig): boolean {
+  return (
+    (route.api === "anthropic-messages" || route.api === "gemini") &&
+    route.effective_tool_policy?.web_search === "broker"
+  );
 }
 
 export function BrokerRouteOptions({
@@ -51,13 +85,14 @@ export function BrokerRouteOptions({
 export function RouteCapabilities({
   route,
   routes,
-  defaultBroker,
+  proxyConfig,
   pending,
   onUpdate,
 }: {
   route: ModelRouteConfig;
   routes: ModelRouteConfig[];
-  defaultBroker: string;
+  /** Undefined until loaded; broker settings are then left out rather than guessed. */
+  proxyConfig: Pick<ProxyConfigState, "search_broker" | "search_broker_native"> | undefined;
   pending: boolean;
   onUpdate: (route: ModelRouteConfig) => void;
 }) {
@@ -72,11 +107,10 @@ export function RouteCapabilities({
       (type) => type !== "namespace" && TOOL_KEYS.some((key) => key !== "other" && key === type),
     ) === true &&
     TOOL_KEYS.every((type) => actions[type].includes(effective[type]));
-  const broker = route.search_broker?.route ?? defaultBroker;
+  const broker = proxyConfig && { ...proxyConfig.search_broker, ...route.search_broker };
   const brokerIssue =
-    (route.api === "anthropic-messages" || route.api === "gemini") &&
-    (route.search_broker !== undefined || effective?.web_search === "broker")
-      ? brokerRouteIssue(broker, routes)
+    proxyConfig && broker && usesSearchBroker(route)
+      ? searchBrokerIssue(broker, proxyConfig.search_broker_native, routes)
       : undefined;
   const delegation = route.model.overrides?.multi_agent_version;
 
@@ -181,7 +215,7 @@ export function RouteCapabilities({
         {route.api === "anthropic-messages" || route.api === "gemini" ? (
           <section className="border-t border-line/60 pt-4">
             <label className="text-xs font-semibold" htmlFor={`broker-${route.model.slug}`}>
-              Search broker override
+              Search broker route override
             </label>
             <select
               id={`broker-${route.model.slug}`}
@@ -196,10 +230,19 @@ export function RouteCapabilities({
                 });
               }}
             >
-              <option value="inherit">Use proxy default ({defaultBroker})</option>
+              <option value="inherit">
+                Use proxy default{proxyConfig ? ` (${proxyConfig.search_broker.route})` : ""}
+              </option>
               <BrokerRouteOptions routes={routes} selected={route.search_broker?.route ?? ""} />
             </select>
-            <p className="mt-1 text-[11px] text-muted">Effective broker: {broker}</p>
+            {broker ? (
+              <p className="mt-1 text-[11px] text-muted">
+                Effective broker:{" "}
+                {broker.sources
+                  .map((source) => (source === "native" ? "Codex login" : broker.route))
+                  .join(", then ")}
+              </p>
+            ) : null}
             {brokerIssue ? (
               <p
                 role="alert"

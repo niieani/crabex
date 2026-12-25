@@ -1,6 +1,7 @@
 import type {
   IssuedClientKey,
   ProxyConfigState,
+  SearchBrokerConfig,
   SharedLoginState,
   SnapshotSummary,
   CodexConfigState,
@@ -41,10 +42,9 @@ export async function putProxyConfig(appsAuthRelay: boolean): Promise<ProxyConfi
 
 export async function patchProxyConfig(
   update: Partial<
-    Pick<
-      ProxyConfigState,
-      "appsAuthRelay" | "prefer_flex_targets" | "search_broker" | "routed_agents"
-    >
+    Pick<ProxyConfigState, "appsAuthRelay" | "prefer_flex_targets" | "routed_agents"> & {
+      search_broker: Partial<SearchBrokerConfig>;
+    }
   >,
 ): Promise<ProxyConfigState> {
   const response = await request(`${API}/proxy-config`, {

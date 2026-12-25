@@ -32,7 +32,7 @@ import {
 import type { UpstreamCacheStore } from "../config/upstream-cache.ts";
 import { modelRouteFromConfig } from "../routing/model-routes.ts";
 import { allowedToolActions } from "../routing/tool-policy.ts";
-import { brokerRouteEligibility } from "../proxy/search-broker.ts";
+import { brokerRouteEligibility, nativeSearchEligibility } from "../proxy/search-broker.ts";
 import { modelsFixture } from "../routing/models-fixture.ts";
 import {
   NATIVE_SPAWN_MODEL_SLOT_COUNT,
@@ -74,6 +74,8 @@ export function createLocalApi(options: {
   };
   stats?: StatsStore;
   requests?: LiveRequestStore;
+  /** Whether Codex requests are known, or likely, to carry a ChatGPT login. */
+  hasNativeLogin?: () => Promise<boolean>;
 }): LocalApi {
   // Without a proxy config file there is nothing to gate on (embedded and test use).
   const localPolicyAllowed = () => options.proxyConfig?.get().local_policy_override ?? true;
@@ -120,17 +122,15 @@ export function createLocalApi(options: {
                 `model_catalog can only be changed by editing ${options.proxyConfig.path}`,
               );
             const current = options.proxyConfig.get();
-            const routedAgentUpdate = (update as Record<string, unknown>).routed_agents;
+            const { routed_agents: routedAgents, search_broker: searchBroker } = update as Record<
+              string,
+              unknown
+            >;
             const config = parseProxyConfig({
               ...current,
               ...update,
-              routed_agents:
-                routedAgentUpdate === undefined ||
-                (typeof routedAgentUpdate === "object" &&
-                  routedAgentUpdate !== null &&
-                  !Array.isArray(routedAgentUpdate))
-                  ? { ...current.routed_agents, ...routedAgentUpdate }
-                  : routedAgentUpdate,
+              routed_agents: mergeSettings(current.routed_agents, routedAgents),
+              search_broker: mergeSettings(current.search_broker, searchBroker),
             });
             if (
               Object.hasOwn(update, "appsAuthRelay") &&
@@ -143,6 +143,11 @@ export function createLocalApi(options: {
           return json({
             path: options.proxyConfig.path,
             ...options.proxyConfig.get(),
+            search_broker_native: nativeSearchEligibility(
+              (await options.hasNativeLogin?.().catch(() => false)) ?? false,
+              options.proxyConfig.get().search_broker.native_model,
+              options.upstreamCache.get().models?.body,
+            ),
             appsAuthRelayOverride: options.appsAuthRelayOverride,
             allowAppsAuthRelay: options.allowAppsAuthRelay ?? true,
           });
@@ -460,6 +465,14 @@ function modelRoutesResponse(
       };
     }),
   };
+}
+
+/** Updates one settings object field by field; a non-object is left for validation to reject. */
+function mergeSettings(current: object, update: unknown): unknown {
+  return update === undefined ||
+    (typeof update === "object" && update !== null && !Array.isArray(update))
+    ? { ...current, ...update }
+    : update;
 }
 
 function json(value: unknown, status = 200): Response {

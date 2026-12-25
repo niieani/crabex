@@ -1,7 +1,11 @@
 import { randomUUID } from "node:crypto";
 import type { TargetBreakers } from "../../routing/failover.ts";
-import type { ModelRoute } from "../../routing/model-routes.ts";
-import { brokerToolResult, runSearchBroker, type BrokerResult } from "../search-broker.ts";
+import {
+  brokerToolResult,
+  runSearchBroker,
+  type BrokerResult,
+  type SearchBroker,
+} from "../search-broker.ts";
 import { record, type Json } from "./envelope.ts";
 import type { PreparedGemini } from "./request.ts";
 import { GeminiResponse, geminiEvents } from "./response.ts";
@@ -10,7 +14,7 @@ const MAX_BROKER_ROUNDS = 3;
 const MAX_BROKER_CALLS = 6;
 
 export interface BrokerContext {
-  route: ModelRoute;
+  search: SearchBroker;
   breakers: TargetBreakers;
   onResult?: (result: BrokerResult) => void;
 }
@@ -109,7 +113,7 @@ export async function* brokeredGeminiEvents(
               error: { code: "call_limit" as const },
             }
           : await runSearchBroker(
-              broker.route,
+              broker.search,
               use.query,
               broker.breakers,
               signal,

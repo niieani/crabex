@@ -73,9 +73,10 @@ available through this wrapping. Claude routes default to regular Codex tools;
 Codex remains responsible for client function execution and approvals. Broken
 call/result pairs fail explicitly. Hosted tools follow the route policy: the
 default rejects them, while legacy allowlists omit them with a recorded warning.
-With `web_search: "broker"`, Crabex itself executes web search through a
-configured OpenAI Responses route and continues the Claude turn before
-returning it to Codex.
+With `web_search: "broker"`, Crabex itself executes web search and continues the
+Claude turn before returning it to Codex. By default it searches with the
+ChatGPT login on the Codex request, then falls back to the configured broker
+route; the order is configurable.
 See [Codex tool compatibility](codex-tool-compatibility.md) for per-route rejection
 and the defaults for all five Codex tool types.
 

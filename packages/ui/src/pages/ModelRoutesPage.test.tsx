@@ -39,7 +39,12 @@ vi.mock("../lib/api.ts", () => ({
   getProxyConfig: async () => ({
     version: 1,
     appsAuthRelay: true,
-    search_broker: { route: "gpt-6-luna" },
+    search_broker: {
+      route: "gpt-6-luna",
+      sources: ["native", "route"],
+      native_model: "gpt-6-luna",
+    },
+    search_broker_native: { eligible: true },
     routed_agents: { enabled: false },
   }),
   patchProxyConfig: vi.fn(),

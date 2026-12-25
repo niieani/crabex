@@ -53,7 +53,11 @@ describe("broker route validation on both client transports", () => {
           appsAuthRelay: false,
           local_policy_override: false,
           shared_login: { enabled: false, listen: "127.0.0.1:8766", refresh: true },
-          search_broker: { route: "missing-search" },
+          search_broker: {
+            route: "missing-search",
+            sources: ["native", "route"],
+            native_model: "gpt-6-luna",
+          },
           routed_agents: { enabled: false, prefer_native_spawn_models: false },
         }),
         subscribe: () => () => {},
@@ -120,7 +124,11 @@ describe("broker route validation on both client transports", () => {
           appsAuthRelay: false,
           local_policy_override: false,
           shared_login: { enabled: false, listen: "127.0.0.1:8766", refresh: true },
-          search_broker: { route: "missing-search" },
+          search_broker: {
+            route: "missing-search",
+            sources: ["native", "route"],
+            native_model: "gpt-6-luna",
+          },
           routed_agents: { enabled: false, prefer_native_spawn_models: false },
         }),
         subscribe: () => () => {},
@@ -139,7 +147,9 @@ describe("broker route validation on both client transports", () => {
       body: JSON.stringify(payload),
     });
     expect(http.status).toBe(400);
-    expect(await http.text()).toContain('route "missing-search"');
+    const message = await http.text();
+    expect(message).toContain("Native login (gpt-6-luna): no ChatGPT login");
+    expect(message).toContain('Route "missing-search": route is missing');
 
     const ws = new WebSocket(`${proxy.origin.replace("http:", "ws:")}/backend-api/codex/responses`);
     closeables.push(() => ws.close());

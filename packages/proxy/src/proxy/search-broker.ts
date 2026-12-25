@@ -1,4 +1,13 @@
-import { fetchWithFailover, type TargetBreakers } from "../routing/failover.ts";
+import { DEFAULT_SEARCH_BROKER, type SearchBrokerConfig } from "../config/proxy-config-store.ts";
+import {
+  fetchWithFailover,
+  isNativeFailoverStatus,
+  NATIVE_QUOTA_BREAKER_KEY,
+  observedUpstreamModelSlugs,
+  parseUsageLimitReset,
+  type FailoverResult,
+  type TargetBreakers,
+} from "../routing/failover.ts";
 import {
   authorizationFor,
   responseTargetUrl,
@@ -7,14 +16,37 @@ import {
 } from "../routing/model-routes.ts";
 import { parseSseEvents } from "./responses-bridge.ts";
 
+/** Each source gets its own budget, so a stalled one cannot use up the next one's. */
 const BROKER_TIMEOUT_MS = 45_000;
 const MAX_BROKER_BYTES = 4 * 1024 * 1024;
+
+const BROKER_INSTRUCTIONS =
+  "Use web search. Return a concise factual answer with source URLs. Do not invent sources.";
+const NATIVE_RESPONSES_PATH = "/backend-api/codex/responses";
+/** The login itself plus the client identity Codex sends with it; nothing else is forwarded. */
+const NATIVE_LOGIN_HEADERS = [
+  "authorization",
+  "chatgpt-account-id",
+  "x-openai-fedramp",
+  "originator",
+  "user-agent",
+  "version",
+];
 
 export interface BrokerResult {
   text: string;
   sources: { url: string; title: string }[];
   usage: { inputTokens: number; outputTokens: number };
+  /** Label of the broker source that answered. */
+  servedBy?: string;
+  /** Sources that were unavailable or failed, in order. Safe to show. */
+  failedSources?: FailedSource[];
   error?: BrokerFailure;
+}
+
+export interface FailedSource {
+  source: string;
+  reason: string;
 }
 
 export interface BrokerFailure {
@@ -26,21 +58,86 @@ export interface BrokerFailure {
     | "response_incomplete"
     | "response_too_large"
     | "incomplete_stream"
-    | "call_limit";
+    | "call_limit"
+    | "quota_exhausted";
   status?: number;
 }
 
 class BrokerCallError extends Error {
   readonly failure: BrokerFailure;
+  /** False when another source would get the same answer, such as a refused request body. */
+  readonly tryNext: boolean;
 
-  constructor(failure: BrokerFailure) {
+  constructor(failure: BrokerFailure, tryNext = true) {
     super(failure.code);
     this.failure = failure;
+    this.tryNext = tryNext;
   }
 }
 
-export function brokerFailureSummary(failure: BrokerFailure): string {
+function failureReason(failure: BrokerFailure): string {
   return failure.status === undefined ? failure.code : `HTTP ${failure.status} (${failure.code})`;
+}
+
+export function failedSourcesSummary(failed: readonly FailedSource[]): string {
+  return failed.map(({ source, reason }) => `${source}: ${reason}`).join("; ");
+}
+
+/** Names every source that was tried; never includes upstream error bodies. */
+export function brokerErrorSummary(result: Pick<BrokerResult, "error" | "failedSources">): string {
+  if (result.failedSources?.length) return failedSourcesSummary(result.failedSources);
+  return result.error === undefined ? "" : failureReason(result.error);
+}
+
+/**
+ * The ChatGPT login of one incoming Codex request, bound to the native upstream. Its headers must
+ * never be sent anywhere but `url`, logged, or captured.
+ */
+export interface NativeSearchLogin {
+  url: URL;
+  headers: Record<string, string>;
+}
+
+/** An API key also arrives as a bearer token, but without an account id. */
+export function hasNativeLogin(incoming: Headers): boolean {
+  return (
+    /^Bearer\s+\S/i.test(incoming.get("authorization") ?? "") &&
+    Boolean(incoming.get("chatgpt-account-id")?.trim())
+  );
+}
+
+/** Undefined when the request carries no ChatGPT login. */
+export function nativeSearchLogin(
+  incoming: Headers,
+  upstreamOrigin: URL,
+  cloudflareCookie?: string,
+): NativeSearchLogin | undefined {
+  if (!hasNativeLogin(incoming)) return undefined;
+  const headers: Record<string, string> = {};
+  for (const name of NATIVE_LOGIN_HEADERS) {
+    const value = incoming.get(name);
+    if (value !== null) headers[name] = value;
+  }
+  if (cloudflareCookie !== undefined) headers.cookie = cloudflareCookie;
+  return { url: new URL(NATIVE_RESPONSES_PATH, upstreamOrigin), headers };
+}
+
+export type SearchSource =
+  | { kind: "native"; model: string; login: NativeSearchLogin }
+  | { kind: "route"; route: ModelRoute };
+
+/** The sources one request may use, in order, and the configured ones it cannot. */
+export interface SearchBroker {
+  sources: SearchSource[];
+  unavailable: FailedSource[];
+}
+
+function nativeLabel(model: string): string {
+  return `Native login (${model})`;
+}
+
+function routeLabel(slug: string): string {
+  return `Route "${slug}"`;
 }
 
 export class SearchBrokerRouteError extends Error {}
@@ -105,166 +202,271 @@ export function needsSearchBroker(route: ModelRoute, tools: unknown): boolean {
   );
 }
 
-export function brokerRouteFor(
-  routes: readonly ModelRoute[],
-  slug: string,
-  anthropicSlug: string,
-): ModelRoute {
-  const route = routes.find((candidate) => candidate.model.slug === slug);
-  if (route === undefined)
-    throw new SearchBrokerRouteError(
-      `model route "${anthropicSlug}" web_search broker requires usable OpenAI Responses (web_search: "pass") or Gemini (web_search: "translate") route "${slug}"`,
-    );
-  const eligibility = brokerRouteEligibility(route, process.env);
-  if (!eligibility.eligible && eligibility.code === "authorization") {
-    throw new SearchBrokerRouteError(
-      `model route "${anthropicSlug}" web_search broker route "${slug}" has no usable authorization`,
-    );
-  }
-  if (!eligibility.eligible)
-    throw new SearchBrokerRouteError(
-      `model route "${anthropicSlug}" web_search broker requires usable OpenAI Responses (web_search: "pass") or Gemini (web_search: "translate") route "${slug}"`,
-    );
-  return route;
+export type NativeSearchEligibility = { eligible: true } | { eligible: false; reason: string };
+
+/** Shared by broker resolution and the settings page. */
+export function nativeSearchEligibility(
+  hasLogin: boolean,
+  model: string,
+  observedModelsBody: unknown,
+): NativeSearchEligibility {
+  if (!hasLogin) return { eligible: false, reason: "no ChatGPT login" };
+  const observed = observedUpstreamModelSlugs(observedModelsBody);
+  if (observed !== undefined && !observed.has(model))
+    return { eligible: false, reason: `model "${model}" is not in the ChatGPT model list` };
+  return { eligible: true };
 }
 
+/**
+ * Picks the usable sources in configured order. Throws when none is usable, so a request that
+ * declares web search fails visibly instead of losing the tool.
+ */
+export function resolveSearchBroker(options: {
+  route: ModelRoute;
+  routes: readonly ModelRoute[];
+  config?: Readonly<SearchBrokerConfig>;
+  login?: NativeSearchLogin;
+  observedModelsBody?: unknown;
+}): SearchBroker {
+  const config = options.config ?? DEFAULT_SEARCH_BROKER;
+  const broker: SearchBroker = { sources: [], unavailable: [] };
+  for (const kind of config.sources) {
+    if (kind === "native") {
+      const model = config.native_model;
+      const { login } = options;
+      const eligibility = nativeSearchEligibility(
+        login !== undefined,
+        model,
+        options.observedModelsBody,
+      );
+      if (login !== undefined && eligibility.eligible) broker.sources.push({ kind, model, login });
+      else if (!eligibility.eligible)
+        broker.unavailable.push({ source: nativeLabel(model), reason: eligibility.reason });
+      continue;
+    }
+    const slug = options.route.searchBrokerRoute ?? config.route;
+    const route = options.routes.find((candidate) => candidate.model.slug === slug);
+    const eligibility: BrokerRouteEligibility | undefined =
+      route && brokerRouteEligibility(route, process.env);
+    if (route !== undefined && eligibility?.eligible) broker.sources.push({ kind, route });
+    else
+      broker.unavailable.push({
+        source: routeLabel(slug),
+        reason: eligibility?.eligible === false ? eligibility.reason : "route is missing",
+      });
+  }
+  if (broker.sources.length === 0)
+    throw new SearchBrokerRouteError(
+      `model route "${options.route.model.slug}" has no usable web search broker source: ${failedSourcesSummary(broker.unavailable)}`,
+    );
+  return broker;
+}
+
+/** Tries each source in order. Client aborts throw and never reach the next source. */
 export async function runSearchBroker(
-  route: ModelRoute,
+  broker: SearchBroker,
   query: string,
   breakers: TargetBreakers,
   signal?: AbortSignal,
   declaration?: Record<string, unknown>,
 ): Promise<BrokerResult> {
-  if (route.api === "gemini") {
-    return runGeminiSearchBroker(route, query, breakers, signal);
-  }
-  const timeout = AbortSignal.timeout(BROKER_TIMEOUT_MS);
-  const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
-  try {
-    const authorization = authorizationFor(route, process.env);
-    const response = await fetchWithFailover({
-      route,
-      breakers,
-      signal: combined,
-      requestFor: (target) => ({
-        url: responseTargetUrl(route, ""),
-        init: {
-          method: "POST",
-          headers: routedHeaders(
-            { "content-type": "application/json", accept: "text/event-stream" },
-            authorization,
-          ),
-          body: JSON.stringify({
-            model: target.upstreamModel ?? route.model.slug,
-            input: [{ role: "user", content: `Search the web for: ${query}` }],
-            instructions:
-              "Use web search. Return a concise factual answer with source URLs. Do not invent sources.",
-            tools: [webSearchTool(declaration)],
-            tool_choice: "required",
-            reasoning: { effort: "low" },
-            stream: true,
-            store: false,
-          }),
-          redirect: "manual",
-        },
-      }),
-    });
-    if (!response.response.ok) {
-      await response.response.body?.cancel();
-      throw new BrokerCallError({ code: "http_error", status: response.response.status });
-    }
-    const completed = await completedResponse(response.response);
-    return brokerResult(completed);
-  } catch (error) {
-    if (signal?.aborted) throw error;
-    return {
-      text: "",
-      sources: [],
-      usage: { inputTokens: 0, outputTokens: 0 },
-      error:
+  const failedSources = [...broker.unavailable];
+  let failure: BrokerFailure = { code: "broker_error" };
+  for (const source of broker.sources) {
+    signal?.throwIfAborted();
+    const label =
+      source.kind === "native" ? nativeLabel(source.model) : routeLabel(source.route.model.slug);
+    const timeout = AbortSignal.timeout(BROKER_TIMEOUT_MS);
+    const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
+    try {
+      const result =
+        source.kind === "native"
+          ? await searchNative(source, query, breakers, combined, declaration)
+          : source.route.api === "gemini"
+            ? await searchGeminiRoute(source.route, query, breakers, combined)
+            : await searchResponsesRoute(source.route, query, breakers, combined, declaration);
+      return { ...result, servedBy: label, failedSources };
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      failure =
         error instanceof BrokerCallError
           ? error.failure
           : combined.aborted
             ? { code: "timeout" }
-            : { code: "broker_error" },
-    };
+            : { code: "broker_error" };
+      failedSources.push({ source: label, reason: failureReason(failure) });
+      if (error instanceof BrokerCallError && !error.tryNext) break;
+    }
   }
+  return {
+    text: "",
+    sources: [],
+    usage: { inputTokens: 0, outputTokens: 0 },
+    failedSources,
+    error: failure,
+  };
 }
 
-async function runGeminiSearchBroker(
+async function searchNative(
+  { model, login }: Extract<SearchSource, { kind: "native" }>,
+  query: string,
+  breakers: TargetBreakers,
+  signal: AbortSignal,
+  declaration?: Record<string, unknown>,
+): Promise<BrokerResult> {
+  if (breakers.isOpen(NATIVE_QUOTA_BREAKER_KEY))
+    throw new BrokerCallError({ code: "quota_exhausted" });
+  const response = await fetch(login.url, {
+    method: "POST",
+    headers: {
+      ...login.headers,
+      "content-type": "application/json",
+      accept: "text/event-stream",
+    },
+    body: JSON.stringify({
+      ...searchRequest(model, declaration),
+      // Codex sends its instructions as a developer message, not as `instructions`.
+      input: [
+        {
+          type: "message",
+          role: "developer",
+          content: [{ type: "input_text", text: BROKER_INSTRUCTIONS }],
+        },
+        {
+          type: "message",
+          role: "user",
+          content: [{ type: "input_text", text: `Search the web for: ${query}` }],
+        },
+      ],
+    }),
+    signal,
+    redirect: "manual",
+  });
+  if (!response.ok) {
+    const { status } = response;
+    const quota = parseUsageLimitReset(status, response.headers, await response.text());
+    if (quota.isQuotaLimit && quota.resetsAtMs !== undefined)
+      breakers.openUntil(NATIVE_QUOTA_BREAKER_KEY, quota.resetsAtMs, quota.reason);
+    // A 401 refuses this login, not the search: the next source has its own credential.
+    throw new BrokerCallError(
+      { code: "http_error", status },
+      status === 401 || isNativeFailoverStatus(status),
+    );
+  }
+  return brokerResult(await completedResponse(response));
+}
+
+async function searchResponsesRoute(
   route: ModelRoute,
   query: string,
   breakers: TargetBreakers,
-  signal?: AbortSignal,
+  signal: AbortSignal,
+  declaration?: Record<string, unknown>,
 ): Promise<BrokerResult> {
-  const timeout = AbortSignal.timeout(BROKER_TIMEOUT_MS);
-  const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
-  try {
-    const authorization = authorizationFor(route, process.env);
-    const headers: Record<string, string> = {
-      "content-type": "application/json",
-      accept: "text/event-stream",
-      ...(route.gemini?.auth === "api-key"
-        ? { "x-goog-api-key": authorization.replace(/^Bearer /, "") }
-        : { authorization }),
-    };
-    const thinking = route.gemini?.thinking ?? "level";
-    const thinkingConfig =
-      thinking === "disabled"
-        ? undefined
-        : thinking === "budget"
-          ? { thinkingBudget: Math.min(route.gemini?.budget_tokens ?? 1024, 2048) }
-          : { thinkingLevel: "low" };
-    const generationConfig: Record<string, unknown> = {
-      maxOutputTokens: Math.min(route.gemini?.max_tokens ?? 4096, 4096),
-      ...(thinkingConfig === undefined ? {} : { thinkingConfig }),
-    };
-    const body = JSON.stringify({
-      systemInstruction: {
-        parts: [
-          {
-            text: "Use Google Search. Return a concise factual answer with source URLs. Do not invent sources.",
-          },
-        ],
+  const authorization = authorizationFor(route, process.env);
+  const result = await fetchWithFailover({
+    route,
+    breakers,
+    signal,
+    requestFor: (target) => ({
+      url: responseTargetUrl(route, ""),
+      init: {
+        method: "POST",
+        headers: routedHeaders(
+          { "content-type": "application/json", accept: "text/event-stream" },
+          authorization,
+        ),
+        body: JSON.stringify({
+          ...searchRequest(target.upstreamModel ?? route.model.slug, declaration),
+          input: [{ role: "user", content: `Search the web for: ${query}` }],
+          instructions: BROKER_INSTRUCTIONS,
+        }),
+        redirect: "manual",
       },
-      contents: [{ role: "user", parts: [{ text: `Search the web for: ${query}` }] }],
-      tools: [{ googleSearch: {} }],
-      toolConfig: { includeServerSideToolInvocations: true },
-      generationConfig,
-    });
-    const response = await fetchWithFailover({
-      route,
-      breakers,
-      signal: combined,
-      requestFor: (target) => ({
-        url: responseTargetUrl(route, "", target.upstreamModel),
-        init: {
-          method: "POST",
-          headers,
-          body,
-          redirect: "manual",
+    }),
+  });
+  await requireServed(result);
+  return brokerResult(await completedResponse(result.response));
+}
+
+function searchRequest(
+  model: string,
+  declaration?: Record<string, unknown>,
+): Record<string, unknown> {
+  return {
+    model,
+    tools: [webSearchTool(declaration)],
+    tool_choice: "required",
+    reasoning: { effort: "low" },
+    stream: true,
+    store: false,
+  };
+}
+
+/** Route failover already classified the failure; only a fatal one stops at this source. */
+async function requireServed({ response, attempts }: FailoverResult): Promise<void> {
+  if (response.ok) return;
+  await response.body?.cancel();
+  throw new BrokerCallError(
+    { code: "http_error", status: response.status },
+    response.status === 401 || attempts.at(-1)?.outcome !== "fatal",
+  );
+}
+
+async function searchGeminiRoute(
+  route: ModelRoute,
+  query: string,
+  breakers: TargetBreakers,
+  signal: AbortSignal,
+): Promise<BrokerResult> {
+  const authorization = authorizationFor(route, process.env);
+  const headers: Record<string, string> = {
+    "content-type": "application/json",
+    accept: "text/event-stream",
+    ...(route.gemini?.auth === "api-key"
+      ? { "x-goog-api-key": authorization.replace(/^Bearer /, "") }
+      : { authorization }),
+  };
+  const thinking = route.gemini?.thinking ?? "level";
+  const thinkingConfig =
+    thinking === "disabled"
+      ? undefined
+      : thinking === "budget"
+        ? { thinkingBudget: Math.min(route.gemini?.budget_tokens ?? 1024, 2048) }
+        : { thinkingLevel: "low" };
+  const generationConfig: Record<string, unknown> = {
+    maxOutputTokens: Math.min(route.gemini?.max_tokens ?? 4096, 4096),
+    ...(thinkingConfig === undefined ? {} : { thinkingConfig }),
+  };
+  const body = JSON.stringify({
+    systemInstruction: {
+      parts: [
+        {
+          text: "Use Google Search. Return a concise factual answer with source URLs. Do not invent sources.",
         },
-      }),
-    });
-    if (!response.response.ok) {
-      await response.response.body?.cancel();
-      throw new BrokerCallError({ code: "http_error", status: response.response.status });
-    }
-    return await completedGeminiBrokerResponse(response.response);
-  } catch (error) {
-    if (signal?.aborted) throw error;
-    return {
-      text: "",
-      sources: [],
-      usage: { inputTokens: 0, outputTokens: 0 },
-      error:
-        error instanceof BrokerCallError
-          ? error.failure
-          : combined.aborted
-            ? { code: "timeout" }
-            : { code: "broker_error" },
-    };
-  }
+      ],
+    },
+    contents: [{ role: "user", parts: [{ text: `Search the web for: ${query}` }] }],
+    tools: [{ googleSearch: {} }],
+    toolConfig: { includeServerSideToolInvocations: true },
+    generationConfig,
+  });
+  const result = await fetchWithFailover({
+    route,
+    breakers,
+    signal,
+    requestFor: (target) => ({
+      url: responseTargetUrl(route, "", target.upstreamModel),
+      init: {
+        method: "POST",
+        headers,
+        body,
+        redirect: "manual",
+      },
+    }),
+  });
+  await requireServed(result);
+  return completedGeminiBrokerResponse(result.response);
 }
 
 async function completedGeminiBrokerResponse(response: Response): Promise<BrokerResult> {
@@ -369,19 +571,28 @@ function webSearchTool(declaration?: Record<string, unknown>): Record<string, un
 }
 
 async function completedResponse(response: Response): Promise<Record<string, unknown>> {
-  if (!response.headers.get("content-type")?.includes("text/event-stream")) {
+  // The native backend streams without declaring an event-stream content type.
+  if (response.headers.get("content-type")?.includes("json")) {
     const value: unknown = await response.json();
     if (!record(value)) throw new Error("Invalid broker response");
     return value;
   }
   if (!response.body) throw new Error("Broker response has no body");
   let bytes = 0;
+  const items: unknown[] = [];
   for await (const data of parseSseEvents(response.body)) {
     bytes += Buffer.byteLength(data);
     if (bytes > MAX_BROKER_BYTES) throw new BrokerCallError({ code: "response_too_large" });
     const event: unknown = JSON.parse(data);
     if (!record(event)) continue;
-    if (event.type === "response.completed" && record(event.response)) return event.response;
+    if (event.type === "response.output_item.done") items.push(event.item);
+    if (event.type === "response.completed" && record(event.response)) {
+      // The native backend completes with an empty output; its items arrive only as events.
+      const { output } = event.response;
+      return Array.isArray(output) && output.length > 0
+        ? event.response
+        : { ...event.response, output: items };
+    }
     if (event.type === "response.failed") throw new BrokerCallError({ code: "response_failed" });
     if (event.type === "response.incomplete")
       throw new BrokerCallError({ code: "response_incomplete" });
@@ -419,7 +630,7 @@ export function brokerResult(response: Record<string, unknown>): BrokerResult {
 }
 
 export function brokerToolResult(result: BrokerResult): string {
-  if (result.error) return `Web search failed: ${brokerFailureSummary(result.error)}`;
+  if (result.error) return `Web search failed: ${brokerErrorSummary(result)}`;
   const sources = result.sources.map(({ title, url }) => `- ${title}: ${url}`).join("\n");
   return `${result.text || "No answer text returned."}${sources ? `\n\nSources:\n${sources}` : "\n\nNo source URLs returned."}`;
 }

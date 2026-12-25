@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from "vite-plus/test";
 import { modelRouteFromConfig, responseTargetUrl } from "../../routing/model-routes.ts";
 import { TargetBreakers } from "../../routing/failover.ts";
 import { parseSseEvents } from "../responses-bridge.ts";
-import { brokerRouteFor, brokerResult } from "../search-broker.ts";
+import { brokerResult, resolveSearchBroker } from "../search-broker.ts";
 import { anthropicFetch } from "./adapter.ts";
 import { prepareAnthropic } from "./request.ts";
 import type { Json } from "./envelope.ts";
@@ -30,10 +30,14 @@ describe("Anthropic web search broker", () => {
       model,
       tool_policy: { web_search: "broker" },
     });
-    expect(() => brokerRouteFor([claude], "missing", claude.model.slug)).toThrow('route "missing"');
-    expect(() => brokerRouteFor([claude], claude.model.slug, claude.model.slug)).toThrow(
-      'route "claude-test"',
-    );
+    const resolve = (route: string) =>
+      resolveSearchBroker({
+        route: claude,
+        routes: [claude],
+        config: { route, sources: ["route"], native_model: "gpt-6-luna" },
+      });
+    expect(() => resolve("missing")).toThrow('Route "missing": route is missing');
+    expect(() => resolve(claude.model.slug)).toThrow("must use OpenAI Responses or Gemini");
     expect(() =>
       prepareAnthropic(
         {
@@ -168,7 +172,7 @@ describe("Anthropic web search broker", () => {
       stream: true,
     };
     const response = await anthropicFetch(claude, key, undefined, false, {
-      route: brokerRouteFor([claude, search], "gpt-6-luna", claude.model.slug),
+      search: resolveSearchBroker({ route: claude, routes: [claude, search] }),
       breakers: new TargetBreakers(),
       onResult: (result) => results.push(result),
     })(responseTargetUrl(claude, ""), {

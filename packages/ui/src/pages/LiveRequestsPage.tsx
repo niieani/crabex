@@ -134,8 +134,12 @@ function RequestCard({ request, active }: { request: LiveRequest; active: boolea
       )}
       {request.brokerUsage ? (
         <p className="mt-3 rounded-md bg-canvas px-3 py-2 font-mono text-[11px] text-content">
-          Web search broker {request.brokerUsage.route} · {request.brokerUsage.calls} call(s) ·{" "}
-          {request.brokerUsage.inputTokens} in / {request.brokerUsage.outputTokens} out tokens
+          Web search ·{" "}
+          {Object.entries(request.brokerUsage.served).map(
+            ([source, count]) => `${source} ×${count} · `,
+          )}
+          {request.brokerUsage.calls} call(s) · {request.brokerUsage.inputTokens} in /{" "}
+          {request.brokerUsage.outputTokens} out tokens
           {request.brokerUsage.errors ? ` · ${request.brokerUsage.errors} error(s)` : ""}
         </p>
       ) : null}

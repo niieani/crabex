@@ -27,6 +27,11 @@ export function classifyHttpFailure(status: number, retryOn: readonly number[]):
   return "fatal";
 }
 
+/** Native ChatGPT statuses that hand the request to the next target or search source. */
+export function isNativeFailoverStatus(status: number): boolean {
+  return status === 429 || status === 403 || status === 404 || status === 410 || status >= 500;
+}
+
 export function backoffDelayMs(backoffMs: readonly number[], attemptIndex: number): number {
   const base = backoffMs[Math.min(attemptIndex, backoffMs.length - 1)] ?? 0;
   // Full jitter: uniform in [0, base] keeps concurrent clients from lock-stepping.

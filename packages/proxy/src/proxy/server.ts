@@ -10,9 +10,13 @@ import { EMPTY_CONFIG_BUNDLE_OVERRIDE } from "../config/config-bundle-store.ts";
 import { anthropicFetch } from "./anthropic/adapter.ts";
 import { geminiFetch } from "./gemini/adapter.ts";
 import {
-  brokerFailureSummary,
+  brokerErrorSummary,
+  hasNativeLogin,
+  nativeSearchLogin,
   SearchBrokerRouteError,
   type BrokerResult,
+  type NativeSearchLogin,
+  type SearchBroker,
 } from "./search-broker.ts";
 import { randomBytes, randomUUID } from "node:crypto";
 import { join } from "node:path";
@@ -46,6 +50,7 @@ import {
 import {
   breakerKey,
   fetchWithFailover,
+  isNativeFailoverStatus,
   NATIVE_QUOTA_BREAKER_KEY,
   observeWhamUsageBody,
   parseUsageLimitReset,
@@ -152,6 +157,8 @@ export interface ReverseProxyOptions {
   localApi?: LocalApi;
   webUi?: (request: Request) => Promise<Response | undefined>;
   liveRequests?: LiveRequestStore;
+  /** Called when a Codex request carries a ChatGPT login; the login itself is not passed. */
+  onNativeLogin?: () => void;
   /** Persist route continuation state beside the proxy's other data files. */
   sessionCacheDirectory?: string;
 }
@@ -177,6 +184,8 @@ interface BridgeContext {
   getRoutes: () => readonly ModelRoute[];
   search: string;
   baseHeaders: Record<string, string>;
+  /** The handshake's ChatGPT login; only the search broker's native source may send it. */
+  searchLogin?: NativeSearchLogin;
   breakers: TargetBreakers;
   upstreamCache?: UpstreamCacheStore;
 }
@@ -342,6 +351,11 @@ export async function startReverseProxy(options: ReverseProxyOptions): Promise<R
         request = authenticated;
       }
       const requestPath = new URL(request.url).pathname;
+      if (
+        (isResponsesPath(requestPath) || isModelsRequest(request.method, requestPath)) &&
+        hasNativeLogin(request.headers)
+      )
+        options.onNativeLogin?.();
       const bundleOverride = configBundleSource?.get() ?? EMPTY_CONFIG_BUNDLE_OVERRIDE;
       const fastMode = options.proxyConfigSource?.get().routing_only_fast_mode;
       const localMerge =
@@ -805,7 +819,7 @@ async function proxyHttpRequest(
     let captureEffectivePayload = processed.effectivePayload;
     let preparedStoredRequest: PreparedStoredRequest | undefined;
     let responseStateKey: string | undefined;
-    let brokerRoute: ModelRoute | undefined;
+    let searchBroker: SearchBroker | undefined;
     let nativeRoutedAgents: NativeRoutedAgentsBridge | undefined;
     let nativeStreamRequested = false;
     const matchedRoute = (() => {
@@ -849,14 +863,7 @@ async function proxyHttpRequest(
         redirect: "manual",
         decompress: false,
       });
-      if (
-        !nativeCandidate.ok &&
-        (nativeCandidate.status === 429 ||
-          nativeCandidate.status === 403 ||
-          nativeCandidate.status === 404 ||
-          nativeCandidate.status === 410 ||
-          nativeCandidate.status >= 500)
-      ) {
+      if (!nativeCandidate.ok && isNativeFailoverStatus(nativeCandidate.status)) {
         const errorText = await nativeCandidate.text();
         const quota = parseUsageLimitReset(
           nativeCandidate.status,
@@ -940,7 +947,11 @@ async function proxyHttpRequest(
               },
             }
           : {}),
-        defaultBrokerRoute: proxyConfig?.search_broker.route,
+        searchBroker: {
+          config: proxyConfig?.search_broker,
+          login: nativeSearchLogin(request.headers, upstreamOrigin, cookies.header()),
+          observedModelsBody: upstreamCache?.get().models?.body,
+        },
         storedResponses,
         loadedTools,
       });
@@ -955,7 +966,7 @@ async function proxyHttpRequest(
       if (prepared.agentPayload !== prepared.policyPayload)
         captureEffectivePayload = JSON.stringify(prepared.agentPayload);
       headers = routedHeaders(headers, prepared.authorization);
-      brokerRoute = prepared.brokerRoute;
+      searchBroker = prepared.searchBroker;
       preparedStoredRequest = prepared.storedRequest;
       responseStateKey = prepared.responseStateKey;
       toolBridge = prepared.toolBridge;
@@ -1056,18 +1067,13 @@ async function proxyHttpRequest(
                     anthropicKey,
                     request.signal,
                     requestUrl.pathname.endsWith("/compact"),
-                    brokerRoute === undefined
+                    searchBroker === undefined
                       ? undefined
                       : {
-                          route: brokerRoute,
+                          search: searchBroker,
                           breakers,
                           onResult: (result) =>
-                            noteBrokerResult(
-                              liveRequests,
-                              liveRequestId,
-                              brokerRoute.model.slug,
-                              result,
-                            ),
+                            noteBrokerResult(liveRequests, liveRequestId, result),
                         },
                   )
                 : routedRequest.route.api === "gemini"
@@ -1076,18 +1082,13 @@ async function proxyHttpRequest(
                       anthropicKey,
                       request.signal,
                       requestUrl.pathname.endsWith("/compact"),
-                      brokerRoute === undefined
+                      searchBroker === undefined
                         ? undefined
                         : {
-                            route: brokerRoute,
+                            search: searchBroker,
                             breakers,
                             onResult: (result) =>
-                              noteBrokerResult(
-                                liveRequests,
-                                liveRequestId,
-                                brokerRoute.model.slug,
-                                result,
-                              ),
+                              noteBrokerResult(liveRequests, liveRequestId, result),
                           },
                     )
                   : undefined,
@@ -1346,12 +1347,10 @@ function noteToolOmissions(
 function noteBrokerResult(
   liveRequests: LiveRequestStore,
   liveRequestId: string | undefined,
-  route: string,
   result: BrokerResult,
 ): void {
-  if (result.error)
-    console.warn(`web search broker "${route}" failed: ${brokerFailureSummary(result.error)}`);
-  if (liveRequestId !== undefined) liveRequests.recordBroker(liveRequestId, route, result);
+  if (result.error) console.warn(`web search broker failed: ${brokerErrorSummary(result)}`);
+  if (liveRequestId !== undefined) liveRequests.recordBroker(liveRequestId, result);
 }
 
 function updateLiveRequestFromFailover(
@@ -1495,6 +1494,7 @@ async function upgradeWebSocket(
         getRoutes,
         search: requestUrl.search,
         baseHeaders,
+        searchLogin: nativeSearchLogin(request.headers, upstreamOrigin, cookies.header()),
         breakers,
         upstreamCache,
       };
@@ -1785,7 +1785,11 @@ async function runBridgedCreate(
           },
         }
       : {}),
-    defaultBrokerRoute: proxyConfig?.search_broker.route,
+    searchBroker: {
+      config: proxyConfig?.search_broker,
+      login: bridge.searchLogin,
+      observedModelsBody: bridge.upstreamCache?.get().models?.body,
+    },
     localWarmup: true,
     storedResponses: data.storedResponses,
     fallbackStoredResponse: data.storedResponse,
@@ -1853,7 +1857,7 @@ async function runBridgedCreate(
     captureEffectivePayload = JSON.stringify(prepared.agentPayload);
   const {
     authorization,
-    brokerRoute,
+    searchBroker,
     responseStateKey,
     storedRequest,
     toolBridge,
@@ -1872,18 +1876,12 @@ async function runBridgedCreate(
             data.anthropicKey,
             data.bridgeAbort.signal,
             false,
-            brokerRoute === undefined
+            searchBroker === undefined
               ? undefined
               : {
-                  route: brokerRoute,
+                  search: searchBroker,
                   breakers: bridge.breakers,
-                  onResult: (result) =>
-                    noteBrokerResult(
-                      data.liveRequests,
-                      liveRequestId,
-                      brokerRoute!.model.slug,
-                      result,
-                    ),
+                  onResult: (result) => noteBrokerResult(data.liveRequests, liveRequestId, result),
                 },
           )
         : route.api === "gemini"
@@ -1892,18 +1890,13 @@ async function runBridgedCreate(
               data.anthropicKey,
               data.bridgeAbort.signal,
               false,
-              brokerRoute === undefined
+              searchBroker === undefined
                 ? undefined
                 : {
-                    route: brokerRoute,
+                    search: searchBroker,
                     breakers: bridge.breakers,
                     onResult: (result) =>
-                      noteBrokerResult(
-                        data.liveRequests,
-                        liveRequestId,
-                        brokerRoute!.model.slug,
-                        result,
-                      ),
+                      noteBrokerResult(data.liveRequests, liveRequestId, result),
                   },
             )
           : undefined,
