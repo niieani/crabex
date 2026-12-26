@@ -155,6 +155,13 @@ describe("local context API", () => {
     expect((await api.handle(update({ version: 1, search_broker: { sources: [] } })))?.status).toBe(
       400,
     );
+    const switched = await api.handle(update({ version: 1, localhost: { capture: false } }));
+    expect(await switched?.json()).toMatchObject({
+      localhost: { capture: false, transform: true, routes: true },
+      shared_login: { capture: true, transform: true, routes: true },
+    });
+    for (const refused of [{ localhost: { routes: "off" } }, { shared_login: { capture: false } }])
+      expect((await api.handle(update({ version: 1, ...refused })))?.status).toBe(400);
     const nativeStatus = async (slug: string) =>
       (
         await createLocalApi({

@@ -1,3 +1,4 @@
+import type { EntranceSwitches } from "../config/entrance-switches.ts";
 import { parseListen } from "../config/listen-address.ts";
 import type { ProxyConfigStore } from "../config/proxy-config-store.ts";
 import type { RequestPipeline } from "../proxy/request-pipeline.ts";
@@ -6,7 +7,7 @@ import { startSharedLoginListener, type SharedLoginListener } from "./listener.t
 import type { LoginSource } from "./login.ts";
 import { CHECK_INTERVAL_MS, type LoginRefresher, type RefresherState } from "./login-refresher.ts";
 
-export interface SharedLoginStatus {
+export interface SharedLoginStatus extends EntranceSwitches {
   enabled: boolean;
   listen: string;
   /** Whether Codex renews the login near expiry, or once upstream refuses it, while Shared Login is on. */
@@ -28,7 +29,9 @@ export interface SharedLoginService {
   readonly login: LoginSource;
   status(): SharedLoginStatus;
   /** Validates and saves settings, then applies them to the listener. */
-  update(settings: { enabled?: boolean; listen?: string; refresh?: boolean }): Promise<void>;
+  update(
+    settings: { enabled?: boolean; listen?: string; refresh?: boolean } & Partial<EntranceSwitches>,
+  ): Promise<void>;
   close(): Promise<void>;
 }
 
@@ -133,10 +136,14 @@ export async function startSharedLoginService(
     login,
     status() {
       const { enabled, listen, refresh } = desired();
+      const { capture, transform, routes } = config.get().shared_login;
       return {
         enabled,
         listen,
         refresh,
+        capture,
+        transform,
+        routes,
         renewal: refresher.state(),
         enabledOverride: options.enabledOverride,
         listenOverride: options.listenOverride,

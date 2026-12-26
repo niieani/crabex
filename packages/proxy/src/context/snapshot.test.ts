@@ -76,7 +76,7 @@ describe("buildSnapshots", () => {
       },
     ];
 
-    const snapshots = buildSnapshots(events, { original, effective });
+    const snapshots = buildSnapshots(events, () => ({ original, effective }));
 
     const modelParts = snapshots[0]?.parts.filter((part) => part.phase === "model");
     expect(modelParts?.map((part) => part.path)).toEqual([
@@ -126,7 +126,7 @@ describe("buildSnapshots", () => {
       },
     ];
 
-    const snapshots = buildSnapshots(events, { original, effective });
+    const snapshots = buildSnapshots(events, () => ({ original, effective }));
 
     const part = snapshots[0]?.parts.find((item) => item.phase === "model");
     expect(part).toMatchObject({
@@ -165,11 +165,11 @@ describe("buildSnapshots", () => {
       },
     ];
 
-    const snapshots = buildSnapshots(events, {
+    const snapshots = buildSnapshots(events, () => ({
       original,
       effective,
       templates: { "kimi-k3": "gpt-5.6-terra" },
-    });
+    }));
 
     const part = snapshots[0]?.parts.find((item) => item.phase === "model");
     expect(part).toMatchObject({
@@ -189,7 +189,10 @@ describe("buildSnapshots", () => {
     ];
     const definitions = [{ slug: "other-model", model_messages: { notes: "Some notes." } }];
 
-    const snapshots = buildSnapshots(events, { original: definitions, effective: definitions });
+    const snapshots = buildSnapshots(events, () => ({
+      original: definitions,
+      effective: definitions,
+    }));
 
     expect(snapshots[0]?.parts.every((part) => part.phase !== "model")).toBe(true);
   });

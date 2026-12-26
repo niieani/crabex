@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 
 import type { ModelDefinition } from "../routing/model-list.ts";
 import { classifyMessage, markdownSections, type ContentSection } from "./classification.ts";
+import { targetsSource, type RequestSource } from "../recording/source.ts";
 import type { HarnessIdentity } from "./harness.ts";
 import { transformJsonValue } from "./json-value-transform.ts";
 import { modelStringFields, setModelField } from "./model-parts.ts";
@@ -9,6 +10,8 @@ import { transformText } from "./text-operation.ts";
 import type { Transformation, TransformationExecution } from "./transformation.ts";
 
 export interface TransformationContext {
+  /** Absent for traffic from before sources were recorded, which is local. */
+  source: RequestSource | undefined;
   harness: HarnessIdentity;
   project?: string;
 }
@@ -153,6 +156,7 @@ export function transformModelDefinitions(
 
 function isInModelScope(transformation: Transformation, context: TransformationContext): boolean {
   const { scope } = transformation;
+  if (scope.sources !== undefined && !targetsSource(scope.sources, context.source)) return false;
   if (scope.harnesses !== undefined && !scope.harnesses.includes(context.harness.kind))
     return false;
   if (scope.projects !== undefined && !scope.projects.includes(context.project ?? "")) return false;
@@ -505,6 +509,7 @@ function isInScope(
   context: TransformationContext,
 ): boolean {
   const { scope } = transformation;
+  if (scope.sources !== undefined && !targetsSource(scope.sources, context.source)) return false;
   if (scope.harnesses !== undefined && !scope.harnesses.includes(context.harness.kind))
     return false;
   if (scope.models !== undefined && !scope.models.includes(payload.model ?? "")) return false;

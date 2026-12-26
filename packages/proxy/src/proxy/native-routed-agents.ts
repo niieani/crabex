@@ -40,9 +40,23 @@ function agentScope(value: unknown): value is AgentScope {
 /** Parent-thread child targets; the persistent cache hashes account/thread scope keys. */
 export class RoutedAgentRegistry {
   private readonly entries: PersistentLruCache<AgentScope>;
+  private readonly persists: () => boolean;
 
-  constructor(entries = new PersistentLruCache<AgentScope>(cacheOptions())) {
+  constructor(
+    entries = new PersistentLruCache<AgentScope>(cacheOptions()),
+    persists: () => boolean = () => true,
+  ) {
     this.entries = entries;
+    this.persists = persists;
+  }
+
+  /** The same registry for an entrance that writes its state to disk only while `persists` holds. */
+  persistingWhile(persists: () => boolean): RoutedAgentRegistry {
+    return new RoutedAgentRegistry(this.entries, persists);
+  }
+
+  private save(key: string, scope: AgentScope): void {
+    this.entries.set(key, scope, { persist: this.persists() });
   }
 
   static async open(path: string): Promise<RoutedAgentRegistry> {
@@ -79,12 +93,12 @@ export class RoutedAgentRegistry {
     existing.model = model;
     if (family) existing.family = family;
     if (path) existing.path = path;
-    this.entries.set(threadKey, existing);
+    this.save(threadKey, existing);
     if (path) {
       const tree: AgentScope = this.entries.get(root) ?? { pending: {}, targets: {} };
       tree.targets[path] = model;
       trim(tree.targets);
-      this.entries.set(root, tree);
+      this.save(root, tree);
     }
     return root;
   }
@@ -99,7 +113,7 @@ export class RoutedAgentRegistry {
     const value = this.entries.get(scope) ?? { pending: {}, targets: {} };
     value.pending[callId] = { taskName, model };
     trim(value.pending);
-    this.entries.set(scope, value);
+    this.save(scope, value);
   }
 
   observeSpawnOutput(scope: string, callId: string, output: unknown): void {
@@ -111,7 +125,7 @@ export class RoutedAgentRegistry {
     value.targets[parsed.task_name] = pending.model;
     delete value.pending[callId];
     trim(value.targets);
-    this.entries.set(scope, value);
+    this.save(scope, value);
   }
 
   targetModel(scope: string, target: string, callerPath?: string): string | undefined {

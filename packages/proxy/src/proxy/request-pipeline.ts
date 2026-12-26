@@ -13,6 +13,7 @@ import { join } from "node:path";
 import type { CaptureRouting, CaptureUpstreamOrigin } from "../recording/capture.ts";
 import { classifyHarness, type HarnessIdentity } from "../context/harness.ts";
 import type { Transformation } from "../context/transformation.ts";
+import { switchesFor, type EntranceSwitches } from "../config/entrance-switches.ts";
 import type { ModelCatalogStore } from "../config/model-catalog-store.ts";
 import type { ProxyConfigStore } from "../config/proxy-config-store.ts";
 import type { UpstreamCacheStore } from "../config/upstream-cache.ts";
@@ -192,6 +193,42 @@ interface PipelineDependencies {
   routedAgentRegistry: RoutedAgentRegistry;
 }
 
+/**
+ * The dependencies as the entrance's switches leave them. Each is a live view, so a changed switch
+ * also applies to WebSockets that are already open.
+ */
+function throughEntrance(
+  dependencies: PipelineDependencies,
+  source: RequestSource,
+): PipelineDependencies & { switches: () => Readonly<EntranceSwitches> } {
+  const { proxyConfigSource, transformationSource, modelRouteSource } = dependencies;
+  const switches = () => switchesFor(proxyConfigSource?.get(), source);
+  const captures = () => switches().capture;
+  return {
+    ...dependencies,
+    switches,
+    recorder: dependencies.recorder.forSource(source),
+    transformationSource: { get: () => (switches().transform ? transformationSource.get() : []) },
+    modelRouteSource: { get: () => (switches().routes ? modelRouteSource.get() : NO_ROUTES) },
+    ...(proxyConfigSource === undefined
+      ? {}
+      : {
+          proxyConfigSource: {
+            // Routed agents hand work to model routes, so they go with them.
+            get() {
+              const config = proxyConfigSource.get();
+              return switches().routes
+                ? config
+                : { ...config, routed_agents: { ...config.routed_agents, enabled: false } };
+            },
+          },
+        }),
+    // These two hold tool definitions and agent names from requests; the others only hashes.
+    loadedTools: dependencies.loadedTools.persistingWhile(captures),
+    routedAgentRegistry: dependencies.routedAgentRegistry.persistingWhile(captures),
+  };
+}
+
 export interface TransformationSource {
   get(): Transformation[];
 }
@@ -199,6 +236,12 @@ export interface TransformationSource {
 export interface ModelRouteSource {
   get(): { routes: ModelRoute[]; adjustments: ModelAdjustment[]; fixturePins: string[] };
 }
+
+const NO_ROUTES: ReturnType<ModelRouteSource["get"]> = {
+  routes: [],
+  adjustments: [],
+  fixturePins: [],
+};
 
 interface BridgeContext {
   getRoutes: () => readonly ModelRoute[];
@@ -225,6 +268,7 @@ interface PendingNativeFailover {
 
 export interface SocketData {
   context: RequestContext;
+  switches: () => Readonly<EntranceSwitches>;
   /** Set once the client is gone, so nothing queued for it starts upstream work. */
   closed: boolean;
   /** Ids of responses this socket received; see refuseForeignResponse. */
@@ -287,9 +331,7 @@ export async function createRequestPipeline(
     proxyConfigSource: options.proxyConfigSource,
     maxRequestBytes: options.maxRequestBytes ?? DEFAULT_MAX_REQUEST_BYTES,
     transformationSource: options.transformationSource ?? { get: () => [] },
-    modelRouteSource: options.modelRouteSource ?? {
-      get: () => ({ routes: [], adjustments: [], fixturePins: [] }),
-    },
+    modelRouteSource: options.modelRouteSource ?? { get: () => NO_ROUTES },
     upstreamCache: options.upstreamCache,
     getFixtureModels: () =>
       options.fixtureModels ?? options.modelCatalog?.models() ?? modelsFixture(),
@@ -302,7 +344,7 @@ export async function createRequestPipeline(
   };
   return {
     handle(request, upgrade, context) {
-      const scoped = { ...dependencies, recorder: dependencies.recorder.forSource(context.source) };
+      const scoped = throughEntrance(dependencies, context.source);
       return isWebSocketUpgrade(request)
         ? upgradeWebSocket(request, upgrade, context, scoped)
         : proxyHttpRequest(request, context, scoped);
@@ -350,13 +392,12 @@ const socketHandler: Bun.WebSocketHandler<SocketData> = {
       .then(async () => {
         if (data.closed) return;
         refuseForeignResponse(data, message);
-        const processed = processClientPayload(
-          message,
-          encoding,
-          data.transformationSource.get(),
-          data.harness,
-          data.project,
-        );
+        if (data.connectedRoute !== undefined && !data.switches().routes) leaveRoute(data);
+        const processed = processClientPayload(message, encoding, data.transformationSource.get(), {
+          source: data.context.source,
+          harness: data.harness,
+          project: data.project,
+        });
         let outbound = processed.value;
         let routing: CaptureRouting | undefined;
         let captureEffectivePayload = processed.effectivePayload;
@@ -565,6 +606,9 @@ const socketHandler: Bun.WebSocketHandler<SocketData> = {
           }
         }
         if (routing !== undefined) data.lastRouting = routing;
+        // A native turn after a routed one is not the route's usage.
+        else if (liveInspected !== undefined && data.connectedRoute === undefined)
+          data.lastRouting = undefined;
         await data.recorder.record("websocket", "client_to_upstream", message, encoding, {
           effectivePayload: captureEffectivePayload,
           requestSummary: processed.requestSummary,
@@ -597,6 +641,15 @@ const socketHandler: Bun.WebSocketHandler<SocketData> = {
     stopSocket(client.data, code, reason);
   },
 };
+
+/** Drops the connection to a route's upstream, so the next request connects to ChatGPT. */
+function leaveRoute(data: SocketData): void {
+  const { upstream } = data;
+  data.upstream = undefined;
+  data.upstreamOrigin = undefined;
+  data.connectedRoute = undefined;
+  if (upstream !== undefined) closeUpstream(upstream, 1000, "model routes turned off");
+}
 
 function stopSocket(data: SocketData, code: number, reason: string): void {
   data.closed = true;
@@ -801,13 +854,11 @@ async function proxyHttpRequest(
     refuseForeignResponse({ context, ownResponses: new Set() }, body);
     const stateHeaders = sessionHeaders(request.headers, context.source);
     const harness = classifyHarness(request.headers);
-    const processed = processClientPayload(
-      body,
-      "utf8",
-      transformationSource.get(),
+    const processed = processClientPayload(body, "utf8", transformationSource.get(), {
+      source: context.source,
       harness,
       project,
-    );
+    });
 
     const requestUrl = new URL(request.url);
     const routeSet = modelRouteSource.get();
@@ -1313,6 +1364,7 @@ async function proxyHttpRequest(
           upstreamCache === undefined ? undefined : (body) => upstreamCache.observe("models", body),
         applyTransformations: (models) =>
           transformModelDefinitions(models, transformationSource.get(), {
+            source: context.source,
             harness,
             project,
           }).models,
@@ -1449,7 +1501,7 @@ async function upgradeWebSocket(
   request: Request,
   upgrade: (data: SocketData) => boolean,
   context: RequestContext,
-  dependencies: PipelineDependencies,
+  dependencies: ReturnType<typeof throughEntrance>,
 ): Promise<Response | undefined> {
   const {
     upstreamOrigin,
@@ -1466,6 +1518,7 @@ async function upgradeWebSocket(
     anthropicKey,
     proxyConfigSource,
     upstreamCache,
+    switches,
   } = dependencies;
   try {
     const requestUrl = new URL(request.url);
@@ -1498,6 +1551,7 @@ async function upgradeWebSocket(
     const stateHeaders = sessionHeaders(request.headers, context.source);
     const data: SocketData = {
       context,
+      switches,
       closed: false,
       ownResponses: new Set(),
       recorder,
@@ -1518,8 +1572,8 @@ async function upgradeWebSocket(
       responsesSocket,
     };
 
-    if (lazyRouting) {
-      const defaultTarget = webSocketTarget(targetUrl(upstreamOrigin, request.url));
+    // Without routes too: they can be turned on while the socket is open.
+    if (responsesSocket)
       data.bridge = {
         getRoutes,
         search: requestUrl.search,
@@ -1528,6 +1582,8 @@ async function upgradeWebSocket(
         breakers,
         upstreamCache,
       };
+    if (lazyRouting) {
+      const defaultTarget = webSocketTarget(targetUrl(upstreamOrigin, request.url));
       data.connectUpstream = async (firstValue) => {
         const inspected = inspectResponseModel(firstValue);
         const matched =
@@ -1557,8 +1613,8 @@ async function upgradeWebSocket(
           kind: route === undefined ? "chatgpt-websocket" : "gateway-websocket",
           url: target.toString(),
         };
-        attachUpstream(data, upstream);
         data.upstream = upstream;
+        attachUpstream(data, upstream);
         data.connectedRoute = route;
         if (route === undefined || inspected === undefined) return { value: firstValue };
         return {
@@ -1595,18 +1651,24 @@ async function upgradeWebSocket(
 
 function attachUpstream(data: SocketData, upstream: WebSocket): void {
   upstream.binaryType = "nodebuffer";
+  // One that leaveRoute replaced says nothing more to the client.
+  const replaced = () => data.upstream !== upstream;
   upstream.addEventListener("message", (event) => {
+    if (replaced()) return;
     if (data.client === undefined) data.pendingUpstream.push(event);
     else queueUpstreamMessage(data, event);
   });
   upstream.addEventListener("close", (event) => {
+    if (replaced()) return;
     finishActiveRequest(data, {
       state: "failed",
       detail: event.reason || `Upstream WebSocket closed (${event.code})`,
     });
     if (data.client !== undefined) closeClient(data.client, event.code, event.reason);
   });
-  upstream.addEventListener("error", () => closePair(data, 1011, "upstream error"));
+  upstream.addEventListener("error", () => {
+    if (!replaced()) closePair(data, 1011, "upstream error");
+  });
 }
 
 function webSocketTarget(target: URL): URL {

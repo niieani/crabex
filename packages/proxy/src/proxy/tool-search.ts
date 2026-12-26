@@ -16,12 +16,20 @@ const record = (value: unknown): value is JsonObject =>
 /** Loaded client tools for one account, thread, and model route. */
 export class LoadedToolRegistry {
   private readonly entries: PersistentLruCache<JsonObject[]>;
+  private readonly persists: () => boolean;
 
   constructor(
     now: () => number = Date.now,
     entries = new PersistentLruCache(declarationCacheOptions(now)),
+    persists: () => boolean = () => true,
   ) {
     this.entries = entries;
+    this.persists = persists;
+  }
+
+  /** The same registry for an entrance that writes its state to disk only while `persists` holds. */
+  persistingWhile(persists: () => boolean): LoadedToolRegistry {
+    return new LoadedToolRegistry(undefined, this.entries, persists);
   }
 
   static async open(path: string, now: () => number = Date.now): Promise<LoadedToolRegistry> {
@@ -79,7 +87,7 @@ export class LoadedToolRegistry {
     ) {
       throw new ToolPolicyError(`model route "${routeSlug}" exceeded the loaded-tool limit`);
     }
-    if (key !== undefined) this.entries.set(key, declarations);
+    if (key !== undefined) this.entries.set(key, declarations, { persist: this.persists() });
 
     const tools = mergeDeclarations(
       Array.isArray(outboundPayload.tools) ? outboundPayload.tools.filter(record) : [],

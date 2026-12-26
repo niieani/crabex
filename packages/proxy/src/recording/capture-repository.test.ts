@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 
 import { describe, expect, it } from "vite-plus/test";
 
+import { parseProxyConfig } from "../config/proxy-config-store.ts";
 import type { CaptureEvent, FullCaptureEvent } from "./capture.ts";
 import { FileCaptureRepository } from "./capture-repository.ts";
 import type { Transformation } from "../context/transformation.ts";
@@ -366,6 +367,71 @@ describe("file capture repository", () => {
       text: "You are Codex, an agent based on GPT-5. Be terse.",
       originalText: "You are Codex, an agent based on GPT-5. Be helpful.",
     });
+  });
+
+  it("lists and previews each capture with the transformations that target its source", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "act-captures-"));
+    const sandbox = { kind: "client-key", id: "key-1", name: "sandbox" } as const;
+    const request = (text: string) => ({
+      type: "response.create",
+      model: "gpt-example",
+      input: [message("user", text)],
+    });
+    await writeFile(
+      join(directory, "capture.ndjson"),
+      [
+        event(1, "client_to_upstream", request("before")),
+        { ...event(2, "client_to_upstream", request("before")), source: sandbox },
+      ]
+        .map((item) => `${JSON.stringify(item)}\n`)
+        .join(""),
+    );
+    let transformations: Transformation[] = [];
+    let transform = true;
+    const repository = new FileCaptureRepository(directory, {
+      fixtureModels: [{ slug: "gpt-example", model_messages: { instructions_template: "before" } }],
+      transformations: {
+        get: () => ({ version: 1, transformations }),
+        replace: async () => {},
+      },
+      proxyConfig: {
+        get: () => parseProxyConfig({ version: 1, shared_login: { transform } }),
+      },
+    });
+    const target = (sources: string[]): Transformation[] => [
+      {
+        id: "targeted",
+        name: "Targeted",
+        enabled: true,
+        scope: { sources },
+        target: { field: "message_text" },
+        operation: { type: "replace_all", find: "before", replacement: "after" },
+      },
+    ];
+    const instructions = async () =>
+      Object.fromEntries(
+        (await repository.list()).map((snapshot) => [
+          snapshot.source.kind,
+          snapshot.parts.find((part) => part.phase === "model")?.text,
+        ]),
+      );
+    expect(await instructions()).toEqual({ local: "before", "client-key": "before" });
+    // A changed target or switch also updates captures that were already listed.
+    transformations = target(["client-key:sandbox"]);
+    expect(await instructions()).toEqual({ local: "before", "client-key": "after" });
+    transformations = target(["local"]);
+    expect(await instructions()).toEqual({ local: "after", "client-key": "before" });
+    transformations = target(["shared-login"]);
+    expect(await instructions()).toEqual({ local: "before", "client-key": "after" });
+    transform = false;
+    expect(await instructions()).toEqual({ local: "before", "client-key": "before" });
+
+    const previewed = async (id: string) =>
+      (await repository.preview(id, target(["client-key:sandbox"])))?.parts.map(
+        (part) => part.text,
+      );
+    expect(await previewed("session:1")).toEqual(["before", "before"]);
+    expect(await previewed("session:2")).toEqual(["after", "after"]);
   });
 
   it("derives model parts for fixture-only models without an upstream observation", async () => {

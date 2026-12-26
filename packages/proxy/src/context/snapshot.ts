@@ -90,9 +90,12 @@ interface SourceChain {
   byResponseId: Map<string, RequestRecord>;
 }
 
+/** Transformations can target a source, so each one can see different model definitions. */
+export type SnapshotModels = (source: RequestSource) => SnapshotModelContext | undefined;
+
 export function buildSnapshots(
   events: CaptureEvent[],
-  models?: SnapshotModelContext,
+  modelsFor: SnapshotModels = () => undefined,
 ): ContextSnapshot[] {
   const requests: RequestRecord[] = [];
   // Sources run side by side, so each one's responses are matched only to its own requests.
@@ -130,7 +133,7 @@ export function buildSnapshots(
       snapshotFrom(
         request,
         chains.get(sourceKey(request.event.source))?.byResponseId ?? new Map(),
-        models,
+        modelsFor(request.event.source ?? LOCAL_SOURCE),
       ),
     );
 }

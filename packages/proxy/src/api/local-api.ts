@@ -122,13 +122,15 @@ export function createLocalApi(options: {
                 `model_catalog can only be changed by editing ${options.proxyConfig.path}`,
               );
             const current = options.proxyConfig.get();
-            const { routed_agents: routedAgents, search_broker: searchBroker } = update as Record<
-              string,
-              unknown
-            >;
+            const {
+              routed_agents: routedAgents,
+              search_broker: searchBroker,
+              localhost,
+            } = update as Record<string, unknown>;
             const config = parseProxyConfig({
               ...current,
               ...update,
+              localhost: mergeSettings(current.localhost, localhost),
               routed_agents: mergeSettings(current.routed_agents, routedAgents),
               search_broker: mergeSettings(current.search_broker, searchBroker),
             });

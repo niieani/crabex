@@ -1,3 +1,4 @@
+import { SWITCHES_ON } from "../../config/entrance-switches.ts";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { modelRouteFromConfig } from "../../routing/model-routes.ts";
 import { LiveRequestStore } from "../../requests/live-request-store.ts";
@@ -52,7 +53,13 @@ describe("broker route validation on both client transports", () => {
           version: 1,
           appsAuthRelay: false,
           local_policy_override: false,
-          shared_login: { enabled: false, listen: "127.0.0.1:8766", refresh: true },
+          localhost: { ...SWITCHES_ON },
+          shared_login: {
+            enabled: false,
+            listen: "127.0.0.1:8766",
+            refresh: true,
+            ...SWITCHES_ON,
+          },
           search_broker: {
             route: "missing-search",
             sources: ["native", "route"],
@@ -123,7 +130,13 @@ describe("broker route validation on both client transports", () => {
           version: 1,
           appsAuthRelay: false,
           local_policy_override: false,
-          shared_login: { enabled: false, listen: "127.0.0.1:8766", refresh: true },
+          localhost: { ...SWITCHES_ON },
+          shared_login: {
+            enabled: false,
+            listen: "127.0.0.1:8766",
+            refresh: true,
+            ...SWITCHES_ON,
+          },
           search_broker: {
             route: "missing-search",
             sources: ["native", "route"],

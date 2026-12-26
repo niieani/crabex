@@ -1,3 +1,4 @@
+import { parseSwitches } from "../config/entrance-switches.ts";
 import type { SharedLoginService } from "./service.ts";
 
 const PATH = "/__crabex/api/shared-login";
@@ -41,7 +42,7 @@ export function createSharedLoginApi(service: SharedLoginService) {
         if (request.method === "PUT") {
           const update: unknown = await request.json();
           if (typeof update !== "object" || update === null || Array.isArray(update))
-            throw new Error("expected an object with enabled, listen and/or refresh");
+            throw new Error("expected an object with Shared Login settings");
           const { enabled, listen, refresh } = update as Record<string, unknown>;
           if (enabled !== undefined && typeof enabled !== "boolean")
             throw new Error("enabled must be boolean");
@@ -49,7 +50,12 @@ export function createSharedLoginApi(service: SharedLoginService) {
             throw new Error("refresh must be boolean");
           if (listen !== undefined && typeof listen !== "string")
             throw new Error("listen must be host:port");
-          await service.update({ enabled, listen, refresh });
+          await service.update({
+            enabled,
+            listen,
+            refresh,
+            ...parseSwitches(update as Record<string, unknown>, ""),
+          });
         } else if (request.method !== "GET") {
           return json({ error: "method not allowed" }, 405);
         }

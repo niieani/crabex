@@ -24,7 +24,7 @@ const KEY_PATTERN = /^[0-9a-f]{64}$/;
 
 /** Bounded, expiring LRU with optional debounced atomic disk persistence. */
 export class PersistentLruCache<T> {
-  readonly #entries = new Map<string, { entry: DiskEntry<T>; bytes: number }>();
+  readonly #entries = new Map<string, { entry: DiskEntry<T>; bytes: number; persist: boolean }>();
   readonly #options: Required<
     Pick<CacheOptions<T>, "maxEntries" | "maxBytes" | "ttlMs" | "isValue">
   > & {
@@ -78,7 +78,8 @@ export class PersistentLruCache<T> {
     return structuredClone(found.entry.value);
   }
 
-  set(key: string, value: T): void {
+  /** With `persist: false` the entry is kept in memory only, and an older one leaves the disk. */
+  set(key: string, value: T, { persist = true }: { persist?: boolean } = {}): void {
     if (!this.#options.isValue(value)) throw new Error("Invalid persistent cache value");
     const digest = hashKey(key);
     const entry: DiskEntry<T> = {
@@ -94,7 +95,7 @@ export class PersistentLruCache<T> {
       return;
     }
     this.#remove(digest);
-    this.#insert(entry);
+    this.#insert(entry, persist);
     this.#prune();
     this.#schedule();
   }
@@ -112,7 +113,9 @@ export class PersistentLruCache<T> {
         const body =
           JSON.stringify({
             version: VERSION,
-            entries: [...this.#entries.values()].map(({ entry }) => entry),
+            entries: [...this.#entries.values()]
+              .filter(({ persist }) => persist)
+              .map(({ entry }) => entry),
           }) + "\n";
         try {
           await atomicWrite(this.#filePath, body);
@@ -126,9 +129,9 @@ export class PersistentLruCache<T> {
     await this.#flushTail;
   }
 
-  #insert(entry: DiskEntry<T>): void {
+  #insert(entry: DiskEntry<T>, persist = true): void {
     const bytes = Buffer.byteLength(JSON.stringify(entry));
-    this.#entries.set(entry.key, { entry, bytes });
+    this.#entries.set(entry.key, { entry, bytes, persist });
     this.#entryBytes += bytes;
   }
 
