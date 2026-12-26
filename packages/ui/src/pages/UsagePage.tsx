@@ -1,6 +1,8 @@
 import { useQuery } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
 
+import { ALL_SOURCES, passesFilter, SourceFilter } from "../features/sources/SourceFilter.tsx";
+import { sourceLabel } from "../lib/request-source.ts";
 import { getModelRoutes, getUsage } from "../lib/api.ts";
 import type { ModelRouteConfig, ModelUsageEntry, RoutePricingConfig } from "../lib/types.ts";
 
@@ -13,6 +15,8 @@ interface AggregatedModelUsage {
   model: string;
   routeSlug?: string;
   tier: UsageTier;
+  /** Responses by source label. */
+  sources: Record<string, number>;
   responses: number;
   inputTokens: number;
   cachedTokens: number;
@@ -59,6 +63,8 @@ export function UsagePage() {
   const [range, setRange] = useState<RangeKey>("30d");
   const [metric, setMetric] = useState<MetricKey>("responses");
 
+  const [source, setSource] = useState(ALL_SOURCES);
+
   const usageQuery = useQuery({
     queryKey: ["usage"],
     queryFn: getUsage,
@@ -74,6 +80,14 @@ export function UsagePage() {
     [routesQuery.data?.routes],
   );
 
+  const seen = useMemo(
+    () =>
+      Object.values(usageQuery.data?.days ?? {}).flatMap((entries) =>
+        Object.values(entries).map((entry) => entry.source),
+      ),
+    [usageQuery.data?.days],
+  );
+
   const summary = useMemo(() => {
     const days = usageQuery.data?.days ?? {};
     const cutoff = cutoffDayFor(range);
@@ -82,6 +96,7 @@ export function UsagePage() {
     for (const [day, entries] of Object.entries(days)) {
       if (cutoff !== undefined && day < cutoff) continue;
       for (const entry of Object.values(entries)) {
+        if (!passesFilter(source, entry.source)) continue;
         const tier = classifyUsageTier(entry);
         const key = `${tier}:${entry.model}`;
         const existing = byModel.get(key) ?? {
@@ -89,6 +104,7 @@ export function UsagePage() {
           model: entry.model,
           routeSlug: entry.routeSlug,
           tier,
+          sources: {},
           responses: 0,
           inputTokens: 0,
           cachedTokens: 0,
@@ -105,6 +121,8 @@ export function UsagePage() {
           tpsSamples: [],
         };
         existing.responses += entry.responses;
+        const label = sourceLabel(entry.source);
+        existing.sources[label] = (existing.sources[label] ?? 0) + entry.responses;
         existing.inputTokens += entry.inputTokens;
         existing.cachedTokens += entry.cachedTokens;
         existing.outputTokens += entry.outputTokens;
@@ -231,7 +249,7 @@ export function UsagePage() {
       hasPricing: pricedRouted > 0,
       hasSavings: pricedNative > 0,
     };
-  }, [usageQuery.data?.days, range, metric, pricingIndex]);
+  }, [usageQuery.data?.days, range, metric, source, pricingIndex]);
 
   const tierTotalValue =
     metric === "cost"
@@ -261,6 +279,7 @@ export function UsagePage() {
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            <SourceFilter value={source} onChange={setSource} seen={seen} />
             <div className="inline-flex rounded-lg border border-line bg-panel p-0.5 text-xs">
               {(
                 [
@@ -562,6 +581,12 @@ export function UsagePage() {
                         className={`h-full rounded-full ${TIER_META[item.tier].colorClass}`}
                       />
                     </div>
+                    <p className="font-mono text-[10px] text-muted">
+                      {Object.entries(item.sources)
+                        .sort(([, left], [, right]) => right - left)
+                        .map(([label, count]) => `${label} ${count.toLocaleString()}`)
+                        .join(" · ")}
+                    </p>
                   </div>
                 );
               })}

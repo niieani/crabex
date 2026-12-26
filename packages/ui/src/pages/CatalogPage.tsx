@@ -15,6 +15,8 @@ import {
   WandSparkles,
 } from "lucide-react";
 import { ContextInspector, EmptyState } from "../features/catalog/ContextInspector.tsx";
+import { entranceNames, useSwitchedOff } from "../features/sources/EntranceSwitches.tsx";
+import { ALL_SOURCES, passesFilter, SourceFilter } from "../features/sources/SourceFilter.tsx";
 import {
   getSnapshot,
   getSnapshotIndex,
@@ -22,7 +24,7 @@ import {
   previewSnapshot,
   putTransformations,
 } from "../lib/api.ts";
-import { sourceLabel } from "../lib/request-source.ts";
+import { sourceKey, sourceLabel, targetsSource } from "../lib/request-source.ts";
 import type { Transformation } from "../lib/types.ts";
 
 export function CatalogPage() {
@@ -32,6 +34,8 @@ export function CatalogPage() {
   const [search, setSearch] = useState("");
   const needle = useDeferredValue(search.toLowerCase());
   const [harness, setHarness] = useState("all");
+  const [source, setSource] = useState(ALL_SOURCES);
+  const captureOff = useSwitchedOff("capture");
   const [live, setLive] = useState(true);
   const [preview, setPreview] = useState(false);
   const snapshotsQuery = useQuery({
@@ -45,7 +49,13 @@ export function CatalogPage() {
   });
   const snapshots = snapshotsQuery.data ?? [];
   const revision = snapshots.find((item) => item.id === selectedId)?.revision;
-  const filtered = snapshots.filter(
+  const fromSource = snapshots.filter((item) => passesFilter(source, item.source));
+  // Only the entrances the source filter includes.
+  const notCaptured = entranceNames({
+    local: captureOff.local && (source === ALL_SOURCES || source === "local"),
+    sharedLogin: captureOff.sharedLogin && source !== "local",
+  });
+  const filtered = fromSource.filter(
     (item) =>
       (harness === "all" || item.harness.kind === harness) &&
       `${item.model} ${item.project ?? ""} ${item.sessionId} ${item.harness.kind} ${sourceLabel(item.source)}`
@@ -74,11 +84,14 @@ export function CatalogPage() {
       setPreview(true);
     },
   });
+  const viewedSource = snapshot?.source;
   const disabledIdentifiers = new Set(
     (transformationsQuery.data?.transformations ?? [])
       .filter(
         (rule) =>
           rule.enabled &&
+          (rule.scope.sources === undefined ||
+            (viewedSource !== undefined && targetsSource(rule.scope.sources, viewedSource))) &&
           rule.operation.type === "delete_part" &&
           rule.target.identifier !== undefined,
       )
@@ -103,6 +116,8 @@ export function CatalogPage() {
     if (!current || mutation.isPending) return;
     const id = `disable:${identifier}`;
     const remaining = current.transformations.filter((rule) => rule.id !== id);
+    // A rule the user narrowed to other sources gains this one, rather than reaching all traffic.
+    const targeted = current.transformations.find((rule) => rule.id === id)?.scope.sources;
     mutation.mutate({
       version: 1,
       transformations: disabled
@@ -112,7 +127,10 @@ export function CatalogPage() {
               id,
               name: `Disable ${identifier}`,
               enabled: true,
-              scope: {},
+              scope:
+                targeted === undefined || viewedSource === undefined
+                  ? {}
+                  : { sources: [...new Set([...targeted, sourceKey(viewedSource)])] },
               target: {
                 field: /^(tool:|registry:|registry-group:)/.test(identifier)
                   ? "tool"
@@ -161,18 +179,18 @@ export function CatalogPage() {
             </div>
           </header>
           <div className="capture-metrics">
-            <Metric label="Retained captures" value={format(snapshots.length)} />
+            <Metric label="Retained captures" value={format(fromSource.length)} />
             <Metric
               label="Models observed"
-              value={format(new Set(snapshots.map((item) => item.model)).size)}
+              value={format(new Set(fromSource.map((item) => item.model)).size)}
             />
             <Metric
               label="Input tokens"
               value={compact(
-                snapshots.reduce((sum, item) => sum + (item.usage?.inputTokens ?? 0), 0),
+                fromSource.reduce((sum, item) => sum + (item.usage?.inputTokens ?? 0), 0),
               )}
             />
-            <Metric label="Cache hit rate" value={cacheRate(snapshots)} />
+            <Metric label="Cache hit rate" value={cacheRate(fromSource)} />
           </div>
           <div className="capture-filters">
             <label className="search-field">
@@ -197,17 +215,40 @@ export function CatalogPage() {
               <option value="unknown">Unknown</option>
               <option value="conflicted">Conflicted</option>
             </select>
+            <SourceFilter
+              value={source}
+              onChange={setSource}
+              seen={snapshots.map((item) => item.source)}
+            />
             <span className="result-count">{filtered.length} captures</span>
           </div>
+          {notCaptured !== "" && fromSource.length > 0 ? (
+            <p
+              role="status"
+              className="mx-4 mb-4 rounded-md bg-warning/10 px-3 py-2 text-xs text-warning sm:mx-9"
+            >
+              Capture is off for {notCaptured}. New requests are not stored; the captures below are
+              from before.
+            </p>
+          ) : null}
           {snapshotsQuery.isPending ? (
             <EmptyState title="Loading captures" detail="Indexing recorded requests..." />
+          ) : fromSource.length === 0 && notCaptured !== "" ? (
+            <div className="capture-empty">
+              <Layers3 size={32} strokeWidth={1.3} />
+              <h2>Capture is off for {notCaptured}</h2>
+              <p>
+                Requests are relayed without storing their contents. Usage &amp; cost still counts
+                them. Turn Capture on under Connection.
+              </p>
+            </div>
           ) : filtered.length === 0 ? (
             <div className="capture-empty">
               <Layers3 size={32} strokeWidth={1.3} />
               <h2>{snapshots.length ? "No matching captures" : "Ready for your first request"}</h2>
               <p>
                 {snapshots.length
-                  ? "Try another model, project or harness."
+                  ? "Try another model, project, harness or source."
                   : "Captured requests will appear here when an agent connects to the proxy."}
               </p>
               {snapshots.length ? (
@@ -216,6 +257,7 @@ export function CatalogPage() {
                   onClick={() => {
                     setSearch("");
                     setHarness("all");
+                    setSource(ALL_SOURCES);
                   }}
                 >
                   Clear filters
@@ -248,10 +290,10 @@ export function CatalogPage() {
                           <span>
                             <strong>{item.model || "Unknown model"}</strong>
                             <small>
-                              {item.sessionId.slice(0, 18)}
+                              {sourceLabel(item.source)}
                               <span className="text-muted">
                                 {" "}
-                                / {item.partCount} parts / {sourceLabel(item.source)}
+                                / {item.partCount} parts / {item.sessionId.slice(0, 18)}
                               </span>
                             </small>
                           </span>
@@ -325,7 +367,7 @@ export function CatalogPage() {
               <strong>{snapshotQuery.data?.model ?? "Loading capture"}</strong>
               <small>
                 {snapshotQuery.data
-                  ? new Date(snapshotQuery.data.timestamp).toLocaleString()
+                  ? `${new Date(snapshotQuery.data.timestamp).toLocaleString()} / ${sourceLabel(snapshotQuery.data.source)}`
                   : selectedId}
               </small>
             </div>

@@ -104,6 +104,13 @@ export interface RoutingTelemetry {
   targets?: Record<string, RouteTargetStats>;
 }
 
+/** What Crabex does with the traffic of one entrance: localhost or Shared Login. */
+export interface EntranceSwitches {
+  capture: boolean;
+  transform: boolean;
+  routes: boolean;
+}
+
 /** Where a request came from: this machine, or the holder of a Shared Login Client Key. */
 export type RequestSource = { kind: "local" } | { kind: "client-key"; id: string; name: string };
 
@@ -184,6 +191,8 @@ export interface Transformation {
   name: string;
   enabled: boolean;
   scope: {
+    /** `local`, `shared-login` (every Client Key) or `client-key:<name>`; absent is all traffic. */
+    sources?: string[];
     harnesses?: HarnessKind[];
     models?: string[];
     projects?: string[];
@@ -406,6 +415,7 @@ export interface CodexConfigState {
 }
 
 export interface ModelUsageEntry {
+  source: RequestSource;
   model: string;
   routeSlug?: string;
   responses: number;
@@ -442,6 +452,9 @@ export interface ProxyConfigState {
   appsAuthRelayOverride?: boolean;
   allowAppsAuthRelay: boolean;
   local_policy_override?: boolean;
+  localhost: EntranceSwitches;
+  /** Read-only here; changed through the Shared Login settings. */
+  shared_login: EntranceSwitches;
   prefer_flex_targets?: boolean;
   search_broker: SearchBrokerConfig;
   /** Read-only: whether the native Codex login can serve searches. */
@@ -476,7 +489,7 @@ export interface IssuedClientKey extends ClientKeySummary {
   secret: string;
 }
 
-export interface SharedLoginState {
+export interface SharedLoginState extends EntranceSwitches {
   enabled: boolean;
   listen: string;
   refresh: boolean;

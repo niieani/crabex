@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 
 import { LiveRequestsPage } from "./LiveRequestsPage.tsx";
@@ -78,9 +79,27 @@ it("names each request's source and shows client-chosen text only as text", asyn
       <LiveRequestsPage />
     </QueryClientProvider>,
   );
-  expect(await screen.findByText("Client Key <b>sandbox</b>")).toBeTruthy();
-  expect(screen.getByText("Local")).toBeTruthy();
+  expect(await screen.findByText("Client Key <b>sandbox</b>", { selector: "span" })).toBeTruthy();
+  expect(screen.getByText("Local", { selector: "span" })).toBeTruthy();
   expect(screen.getByText("<img src=x onerror=alert(1)>")).toBeTruthy();
   expect(screen.getByText("<script>alert(1)</script>")).toBeTruthy();
   expect(container.querySelector("img, script, b")).toBeNull();
+});
+
+it("filters requests by source", async () => {
+  const user = userEvent.setup();
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <LiveRequestsPage />
+    </QueryClientProvider>,
+  );
+  const filter = await screen.findByRole("combobox", { name: "Filter source" });
+  const models = () =>
+    screen.queryAllByRole("heading", { level: 2 }).map((item) => item.textContent);
+  await user.selectOptions(filter, "Local");
+  expect(models()).toEqual(["Recently finished", "anthropic.claude-haiku-4-5"]);
+  await user.selectOptions(filter, "All Shared Login");
+  expect(models()).toEqual(["Recently finished", "<img src=x onerror=alert(1)>"]);
+  await user.selectOptions(filter, "client-key:<b>sandbox</b>");
+  expect(models()).toHaveLength(2);
 });

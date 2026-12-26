@@ -4,6 +4,7 @@ import { useState, type FormEvent, type ReactNode } from "react";
 
 import { EmptyState } from "../features/catalog/ContextInspector.tsx";
 import { RouteCapabilities } from "../features/routes/RouteCapabilities.tsx";
+import { SwitchOffNotice } from "../features/sources/EntranceSwitches.tsx";
 import { RouteProxySettings } from "../features/routes/RouteProxySettings.tsx";
 import {
   getModelRouteEnvStatus,
@@ -165,6 +166,7 @@ export function ModelRoutesPage() {
             {mutation.error.message}
           </p>
         ) : null}
+        <SwitchOffNotice name="routes">These routes are not used or listed there.</SwitchOffNotice>
         <RouteProxySettings routes={set.routes} />
         {routeSources.length > 0 ? (
           <RouteSourcesPanel

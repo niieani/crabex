@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from "react";
 
+import { SourceTargetPicker } from "../sources/SourceTargetPicker.tsx";
 import type { ContextPart, HarnessKind, JsonPathSegment, Transformation } from "../../lib/types.ts";
 
 export function TransformationEditor({
@@ -31,6 +32,7 @@ export function TransformationEditor({
   const [jsonPath, setJsonPath] = useState(JSON.stringify(initialJsonPath ?? []));
   const [jsonPathError, setJsonPathError] = useState("");
   const [flags, setFlags] = useState("");
+  const [sources, setSources] = useState<string[]>();
   const [harness, setHarness] = useState<"all" | HarnessKind>("all");
   const [model, setModel] = useState("");
   const [project, setProject] = useState("");
@@ -64,6 +66,7 @@ export function TransformationEditor({
         name: name.trim(),
         enabled: true,
         scope: {
+          ...(sources === undefined ? {} : { sources }),
           ...(harness === "all" ? {} : { harnesses: [harness] }),
           ...(model.trim() === "" ? {} : { models: [model.trim()] }),
           ...(project.trim() === "" ? {} : { projects: [project.trim()] }),
@@ -191,6 +194,12 @@ export function TransformationEditor({
       ) : null}
       <div className="space-y-3 pt-1">
         <p className="text-[10px] font-semibold uppercase tracking-[0.15em] text-muted">Scope</p>
+        <div>
+          <span className="mb-1.5 block text-[10px] font-medium uppercase tracking-[0.12em] text-muted">
+            Source
+          </span>
+          <SourceTargetPicker value={sources} onChange={setSources} />
+        </div>
         <div className="grid grid-cols-2 gap-2">
           <Field label="Harness">
             <select
@@ -247,8 +256,8 @@ export function TransformationEditor({
       </div>
       <button
         type="submit"
-        disabled={saving}
-        className="w-full rounded-lg bg-accent px-3 py-2 text-xs font-semibold text-canvas transition hover:bg-accent-bright focus:outline-none focus:ring-2 focus:ring-accent/40"
+        disabled={saving || sources?.length === 0}
+        className="w-full rounded-lg bg-accent px-3 py-2 text-xs font-semibold text-canvas transition disabled:opacity-50 hover:bg-accent-bright focus:outline-none focus:ring-2 focus:ring-accent/40"
       >
         {saving ? "Saving..." : "Add transformation"}
       </button>

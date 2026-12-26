@@ -9,6 +9,8 @@ import { RouteProxySettings } from "./RouteProxySettings.tsx";
 
 const state: ProxyConfigState = {
   path: "/tmp/proxy-config.json",
+  localhost: { capture: true, transform: true, routes: true },
+  shared_login: { capture: true, transform: true, routes: true },
   version: 1,
   appsAuthRelay: true,
   allowAppsAuthRelay: true,
@@ -118,6 +120,7 @@ it("shows missing default broker and saves a Responses route selection and nativ
   vi.mocked(patchProxyConfig).mockImplementation(async (update) => ({
     ...state,
     ...update,
+    localhost: state.localhost,
     search_broker: { ...state.search_broker, ...update.search_broker },
   }));
   renderSettings([broker, claude]);

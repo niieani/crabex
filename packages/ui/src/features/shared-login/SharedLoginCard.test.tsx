@@ -16,6 +16,9 @@ vi.mock("../../lib/api.ts", () => ({
 
 const off: SharedLoginState = {
   enabled: false,
+  capture: true,
+  transform: true,
+  routes: true,
   listen: "127.0.0.1:8766",
   refresh: true,
   renewal: {},
@@ -67,6 +70,22 @@ describe("SharedLoginCard", () => {
       expect(vi.mocked(putSharedLogin).mock.calls[0]?.[0]).toEqual({ refresh: false }),
     );
   });
+
+  it.each(["capture", "transform", "routes"] as const)(
+    "switches %s for Shared Login on its own",
+    async (name) => {
+      renderCard();
+      const toggle = await screen.findByRole("switch", {
+        name: new RegExp(`^${name} for Shared Login$`, "i"),
+      });
+      expect(toggle.getAttribute("aria-checked")).toBe("true");
+      fireEvent.click(toggle);
+      await waitFor(() =>
+        expect(vi.mocked(putSharedLogin).mock.calls[0]?.[0]).toEqual({ [name]: false }),
+      );
+      await waitFor(() => expect(toggle.getAttribute("aria-checked")).toBe("false"));
+    },
+  );
 
   it("shows why the last renewal failed", async () => {
     vi.mocked(getSharedLogin).mockResolvedValue({
