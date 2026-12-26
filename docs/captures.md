@@ -9,11 +9,11 @@ changed them. Open the UI (`http://127.0.0.1:8765` by default) to browse them.
 Captures are append-only NDJSON files under `.crabex/captures` with mode `0600`.
 Request headers are never recorded.
 
-Each event names its source: this machine, or the [Shared Login](shared-login.md) Client Key it came
-through. Captures from before sources were recorded load as local.
-
-Capture can be [switched off](switches.md) for this machine or for Shared Login. The Captures page
-then says so.
+This covers Codex on this machine and, by default, every [Shared Login](shared-login.md) client. If
+your sandboxed machines use Shared Login, **their prompts are stored on this host**. To stop that,
+turn **Capture** off for Shared Login on the **Connection** page. Capture is
+[switched separately](switches.md) for localhost. When it is off for either, the Captures page says
+so. Captures made earlier stay until they [expire](#retention).
 
 ![The Captures page with Capture off for localhost](assets/switches/captures.png)
 
@@ -25,6 +25,22 @@ Harness-injected messages such as `<environment_context>` do not end the
 full-capture window. Existing capture files are not rewritten. To inspect
 captures from another directory, start the proxy with an explicit
 `--captures <dir>`.
+
+This limit follows Codex conversations over WebSocket, which Codex normally uses. Plain HTTP
+requests, such as image generation, are not tied to a conversation: they are stored in full until
+the first ordinary user message from the same source over WebSocket since Crabex started.
+
+## Sources
+
+Each event names its **source**: `local` for this machine, or the Client Key it came through.
+Captures from before sources were recorded load as local.
+
+The Captures, Live traffic and Usage & cost pages show the source and can be filtered by it: all sources,
+Local, All Shared Login, or one Client Key. Data is grouped by the key's name, so a key reissued
+under the same name continues its history. A revoked key stays in the filter while it still has data.
+
+Transformations can be limited to the same sources: see
+[Transformations for some sources](switches.md#transformations-for-some-sources).
 
 The Captures page uses a lightweight live index and fetches full content only
 when opened. Search by model, project, session, or source; filter by source or harness; pause live

@@ -1,4 +1,42 @@
-# Upgrading from agent-context-trimmer
+# Upgrading
+
+- [1.3.0: Shared Login traffic is stored and routed](#130-shared-login-traffic-is-stored-and-routed)
+- [From agent-context-trimmer](#from-agent-context-trimmer)
+
+## 1.3.0: Shared Login traffic is stored and routed
+
+This affects you only if you use [Shared Login](shared-login.md). Up to 1.2.2, Crabex sent its traffic
+straight to ChatGPT and never stored, routed or transformed it. From 1.3.0, it is handled like traffic
+from Codex on the host. **This is on by default, from the first request after the upgrade:**
+
+| What changes                                                                                                                            | Switch        |
+| --------------------------------------------------------------------------------------------------------------------------------------- | ------------- |
+| Client prompts and responses are [stored on the host](captures.md#what-is-stored)                                                       | **Capture**   |
+| Your existing transformations also run on client requests                                                                               | **Transform** |
+| Clients see your model routes in their model list and can use them. This spends the host's configured API keys, which clients never see | **Routes**    |
+
+To keep the old behavior, turn all three off for Shared Login. To do it before any request is stored or
+routed, add them to the proxy config (`config.json` in the Crabex data directory) before you upgrade,
+and keep the other fields as they are:
+
+```json
+{
+  "version": 1,
+  "shared_login": { "enabled": true, "capture": false, "transform": false, "routes": false }
+}
+```
+
+Versions before 1.3.0 ignore the new fields, but drop them when you save a setting in the UI, so don't
+change settings between the edit and the upgrade. After the upgrade, the switches are on the
+**Connection** page and apply without a restart.
+
+To keep an existing transformation off client requests only, set its **Source** to Local
+([details](switches.md#transformations-for-some-sources)).
+
+Client Keys, the allowlist and client setup do not change. Clients still cannot reach your Apps, the UI
+or the local API.
+
+## From agent-context-trimmer
 
 Crabex was previously called **agent-context-trimmer** (and briefly branded
 Relaydeck). The rename has no compatibility aliases: old command names, data
@@ -19,7 +57,7 @@ existing state once, the first time it runs.
 Codex endpoint URLs (`openai_base_url`, `chatgpt_base_url`) do not change; the
 listener keeps its port.
 
-## Instructions for an agent performing the upgrade
+### Instructions for an agent performing the upgrade
 
 Follow these steps in order. Stop and report if any check fails; do not delete
 legacy state by hand.
@@ -82,7 +120,7 @@ legacy state by hand.
    policies, and Computer Use and Browser Use fail with
    `Failed to load cloud config bundle (workspace-managed policies)`.
 
-## Rollback
+### Rollback
 
 If the worker rolled back, the legacy release keeps running under the new
 `com.crabex.proxy` label, with its data still under the legacy directory.
