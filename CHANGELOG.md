@@ -1,5 +1,20 @@
 # Changelog
 
+## [1.3.0](https://github.com/niieani/crabex/compare/v1.2.2...v1.3.0) (2026-12-26)
+
+
+### Features
+
+* **proxy:** add capture, transform and route switches per entrance, and source targets ([439c8e8](https://github.com/niieani/crabex/commit/439c8e8bacfab4cf5d0e3362db311df9efc0d076))
+* **proxy:** let the search broker use the Codex login with a fallback order ([0b30c78](https://github.com/niieani/crabex/commit/0b30c78d8b5a9f30e61b7a5ecc81982318181682))
+* **proxy:** let the search broker use the Codex login with a fallback order ([c1b0493](https://github.com/niieani/crabex/commit/c1b0493b7fe765c7bf5288c9180253d0702dac73))
+* **proxy:** send Shared Login traffic through the shared pipeline ([6b65dfe](https://github.com/niieani/crabex/commit/6b65dfee3364df95aa7a865b8df20016c5a7f534))
+* **proxy:** send Shared Login traffic through the shared pipeline ([ee187db](https://github.com/niieani/crabex/commit/ee187db26d1d629597b01a658d564871af493aa5))
+* switch capture, transformations and routes per entrance, and target transformations by source ([0fc796b](https://github.com/niieani/crabex/commit/0fc796b40d353319eb7a264df11d40842d9e6c31))
+* **ui:** add the entrance switches, source filters and transformation targets ([5a8fda7](https://github.com/niieani/crabex/commit/5a8fda752eb0fbfbc33dd063840412640179cf78))
+* **ui:** serve UI pages with a Content Security Policy ([b31955e](https://github.com/niieani/crabex/commit/b31955e2f181e7824f064067ab38fd66df1e2779))
+* **ui:** show the source of captures and live requests ([b122fd8](https://github.com/niieani/crabex/commit/b122fd8c10356fafdc519978d602cdddfd79be55))
+
 ## [1.2.2](https://github.com/niieani/crabex/compare/v1.2.1...v1.2.2) (2026-12-20)
 
 ### Bug Fixes
