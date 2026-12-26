@@ -2,15 +2,13 @@ import { createHash } from "node:crypto";
 import { mkdir, open, readdir, readFile, rename, stat, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
+import { switchesFor } from "../config/entrance-switches.ts";
 import type { ModelCatalogStore } from "../config/model-catalog-store.ts";
 import type { ModelRouteStore } from "../config/model-route-store.ts";
+import type { ProxyConfigStore } from "../config/proxy-config-store.ts";
 import type { TransformationStore } from "../config/transformation-store.ts";
 import type { UpstreamCacheStore } from "../config/upstream-cache.ts";
-import {
-  buildSnapshots,
-  type ContextSnapshot,
-  type SnapshotModelContext,
-} from "../context/snapshot.ts";
+import { buildSnapshots, type ContextSnapshot, type SnapshotModels } from "../context/snapshot.ts";
 import {
   transformModelDefinitions,
   transformResponseCreate,
@@ -21,7 +19,7 @@ import { modelRouteFromConfig } from "../routing/model-routes.ts";
 import { transformModels, type ModelDefinition } from "../routing/model-list.ts";
 import { modelsFixture } from "../routing/models-fixture.ts";
 import type { CaptureEvent, FullCaptureEvent } from "./capture.ts";
-import { LOCAL_SOURCE, sourceKey } from "./source.ts";
+import { LOCAL_SOURCE, sourceKey, type RequestSource } from "./source.ts";
 
 export interface SnapshotSource {
   list(): Promise<ContextSnapshot[]>;
@@ -40,6 +38,8 @@ export interface CaptureRepositoryCollaborators {
   upstreamCache?: UpstreamCacheStore;
   modelRoutes?: ModelRouteStore;
   transformations?: TransformationStore;
+  /** Says for which entrances transformations are turned off. */
+  proxyConfig?: Pick<ProxyConfigStore, "get">;
   /** Dynamic model catalog store; falls back to the packaged fixture when omitted. */
   modelCatalog?: Pick<ModelCatalogStore, "models">;
   /** Baked-in model catalog override; defaults to modelCatalog or the packaged fixture. */
@@ -55,6 +55,7 @@ export interface SnapshotCacheOptions {
   total?: number;
 }
 
+const CLIENT_KEY_PREFIX = "client-key:";
 const DEFAULT_PER_COMBO = 3;
 const DEFAULT_TOTAL = 50;
 /** Idle delay after the last change before the snapshot cache is written. */
@@ -151,12 +152,14 @@ export class FileCaptureRepository implements SnapshotSource {
   }
 
   async #scan(): Promise<ContextSnapshot[]> {
-    const models = await this.#modelContext(
-      this.#collaborators.transformations?.get().transformations ?? [],
+    const transformations = this.#collaborators.transformations?.get().transformations ?? [];
+    const config = this.#collaborators.proxyConfig?.get();
+    const models = this.#modelContext((source) =>
+      switchesFor(config, source).transform ? transformations : [],
     );
     // Model-level parts are baked into snapshots, so a changed model context
     // (routes, transformations, observed models) invalidates scanned files.
-    const signature = modelSignature(models);
+    const signature = modelSignature(models, transformations);
     if (signature !== this.#modelSignature) {
       this.#modelSignature = signature;
       this.#files.clear();
@@ -211,7 +214,7 @@ export class FileCaptureRepository implements SnapshotSource {
     snapshotId: string,
     transformations: Transformation[],
   ): Promise<ContextSnapshot | undefined> {
-    const models = await this.#modelContext(transformations);
+    const models = this.#modelContext(() => transformations);
     // The index identifies the owning capture; previewing must not replay the archive.
     const indexed = [...this.#files].find(([, file]) => file.snapshotIds.includes(snapshotId));
     let names: string[];
@@ -321,12 +324,10 @@ export class FileCaptureRepository implements SnapshotSource {
 
   /**
    * Resolves the observed upstream model definitions and the effective
-   * definitions after routes, adjustments, and the given transformations.
-   * Returns undefined when no upstream models response has been observed.
+   * definitions after routes, adjustments, and the transformations given for a source.
+   * Gives undefined when no upstream models response has been observed.
    */
-  async #modelContext(
-    transformations: Transformation[],
-  ): Promise<SnapshotModelContext | undefined> {
+  #modelContext(transformationsFor: (source: RequestSource) => Transformation[]): SnapshotModels {
     const observed = this.#collaborators.upstreamCache?.get().models?.body;
     const observedList = observedModels(observed) ?? [];
     const fixtureModels =
@@ -340,15 +341,15 @@ export class FileCaptureRepository implements SnapshotSource {
       ...observedList,
       ...fixtureModels.filter((model) => !observedSlugs.has(model.slug)),
     ];
-    if (original.length === 0) return undefined;
+    if (original.length === 0) return () => undefined;
     const set = this.#collaborators.modelRoutes?.get() ?? {
       routes: [],
       adjustments: [],
       fixture_pins: [],
     };
-    let effective: ModelDefinition[];
+    let routed: ModelDefinition[];
     try {
-      effective = transformModels(
+      routed = transformModels(
         { models: original },
         set.routes.map(modelRouteFromConfig),
         set.adjustments,
@@ -356,15 +357,24 @@ export class FileCaptureRepository implements SnapshotSource {
       ).models;
     } catch {
       // A broken route set must not break the catalog; show unadjusted models.
-      effective = original;
+      routed = original;
     }
-    effective = transformModelDefinitions(effective, transformations, {
-      harness: { kind: "unknown" },
-    }).models;
     const templates = Object.fromEntries(
       set.routes.map((route) => [route.model.slug, route.model.template_slug]),
     );
-    return { original, effective, templates };
+    const bySource = new Map<string, ReturnType<SnapshotModels>>();
+    return (source) => {
+      const key = sourceKey(source);
+      const known = bySource.get(key);
+      if (known !== undefined) return known;
+      const { models: effective } = transformModelDefinitions(routed, transformationsFor(source), {
+        source,
+        harness: { kind: "unknown" },
+      });
+      const context = { original, effective, templates };
+      bySource.set(key, context);
+      return context;
+    };
   }
 }
 
@@ -377,10 +387,19 @@ function comboKey(snapshot: ContextSnapshot): string {
   ]);
 }
 
-function modelSignature(models: SnapshotModelContext | undefined): string {
-  return createHash("sha256")
-    .update(JSON.stringify(models ?? null))
-    .digest("hex");
+/** Covers every source that can differ: local, any Client Key, and each key a target names. */
+function modelSignature(models: SnapshotModels, transformations: Transformation[]): string {
+  const named = transformations.flatMap(({ scope }) => scope.sources ?? []);
+  const names = named
+    .filter((target) => target.startsWith(CLIENT_KEY_PREFIX))
+    .map((target) => target.slice(CLIENT_KEY_PREFIX.length));
+  const sources: RequestSource[] = [
+    LOCAL_SOURCE,
+    ...["", ...new Set(names)].map((name) => ({ kind: "client-key" as const, id: "", name })),
+  ];
+  const hash = createHash("sha256");
+  for (const source of sources) hash.update(JSON.stringify([source, models(source) ?? null]));
+  return hash.digest("hex");
 }
 
 function previewEvent(event: CaptureEvent, transformations: Transformation[]): CaptureEvent {
@@ -394,6 +413,7 @@ function previewEvent(event: CaptureEvent, transformations: Transformation[]): C
   }
   if (payload.type !== "response.create") return event;
   const result = transformResponseCreate(payload, transformations, {
+    source: event.source,
     harness: event.harness ?? { kind: "unknown" },
     project: event.project,
   });

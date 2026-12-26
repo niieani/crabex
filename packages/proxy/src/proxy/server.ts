@@ -5,6 +5,7 @@ import {
   type BrowserWorkaroundSource,
 } from "../config/browser-workaround.ts";
 import { allowRoutingOnlyFastMode, mergeConfigBundles } from "../config/config-bundle-merge.ts";
+import { switchesFor } from "../config/entrance-switches.ts";
 import { EMPTY_CONFIG_BUNDLE_OVERRIDE } from "../config/config-bundle-store.ts";
 import { hasNativeLogin } from "./search-broker.ts";
 import { randomUUID } from "node:crypto";
@@ -64,6 +65,7 @@ export async function openSharedPipeline(options: SharedPipelineOptions): Promis
     options.now ?? (() => new Date()),
     options.createSessionId ?? randomUUID,
     options.stats,
+    (source) => switchesFor(options.proxyConfigSource?.get(), source).capture,
   );
   const cookies = new CloudflareCookieJar();
   const pipeline = await createRequestPipeline({ ...options, upstreamOrigin, recorder, cookies });

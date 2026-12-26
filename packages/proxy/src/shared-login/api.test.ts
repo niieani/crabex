@@ -155,6 +155,27 @@ describe("Shared Login API", () => {
     expect(await (await handle(new Request(BASE)))?.json()).toMatchObject({ refresh: false });
   });
 
+  it("turns the switches off and on without restarting the listener", async () => {
+    const handle = await api();
+    const put = async (update: unknown) =>
+      (await (await handle(write("PUT", update)))?.json()) as Record<string, unknown>;
+    const { origin } = await put({ enabled: true, listen: "127.0.0.1:0" });
+    expect(await put({ capture: false })).toMatchObject({
+      capture: false,
+      transform: true,
+      routes: true,
+      origin,
+    });
+    expect(await put({ transform: false, routes: false })).toMatchObject({
+      capture: false,
+      transform: false,
+      routes: false,
+      origin,
+    });
+    expect(await put({ capture: true })).toMatchObject({ capture: true, routes: false, origin });
+    expect((await handle(write("PUT", { capture: "off" })))?.status).toBe(400);
+  });
+
   it("rejects settings of the wrong type", async () => {
     const handle = await api();
     expect((await handle(write("PUT", { enabled: "yes" })))?.status).toBe(400);

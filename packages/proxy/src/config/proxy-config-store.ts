@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 
+import { parseSwitches, SWITCHES_ON, type EntranceSwitches } from "./entrance-switches.ts";
 import { parseListen } from "./listen-address.ts";
 
 export interface RouteSourceConfig {
@@ -60,11 +61,13 @@ export interface ProxyConfig {
     instructions?: string;
     prefer_native_spawn_models: boolean;
   };
+  /** What happens to requests from this machine; `shared_login` has the same switches. */
+  localhost: EntranceSwitches;
   /**
    * Lends this instance's ChatGPT login to other Codex instances. Off unless opted into.
    * `refresh` has Codex renew the login when it nears expiry while Shared Login is on.
    */
-  shared_login: { enabled: boolean; listen: string; refresh: boolean };
+  shared_login: { enabled: boolean; listen: string; refresh: boolean } & EntranceSwitches;
   /** External commands that supply model routes; only editable in the config file. */
   route_sources?: RouteSourceConfig[];
   /** Upstream model catalog refresh settings; only editable in the config file. */
@@ -75,6 +78,7 @@ const DEFAULT_SHARED_LOGIN: ProxyConfig["shared_login"] = {
   enabled: false,
   listen: "127.0.0.1:8766",
   refresh: true,
+  ...SWITCHES_ON,
 };
 
 export const MAX_ROUTED_AGENT_INSTRUCTIONS = 1200;
@@ -134,6 +138,7 @@ export function parseProxyConfig(value: unknown): ProxyConfig {
     throw new Error("routing_only_fast_mode requires a non-empty requirement_fragment_id");
   return {
     version: 1,
+    localhost: parseLocalhost(config.localhost),
     shared_login: parseSharedLogin(config.shared_login),
     appsAuthRelay: config.appsAuthRelay ?? true,
     local_policy_override: (config.local_policy_override as boolean | undefined) ?? false,
@@ -282,6 +287,16 @@ function parseRouteSources(value: unknown): RouteSourceConfig[] | undefined {
   });
 }
 
+function parseLocalhost(value: unknown): EntranceSwitches {
+  if (value === undefined) return { ...SWITCHES_ON };
+  if (typeof value !== "object" || value === null || Array.isArray(value))
+    throw new Error("invalid proxy config: localhost must be an object");
+  return {
+    ...SWITCHES_ON,
+    ...parseSwitches(value as Record<string, unknown>, "invalid proxy config: localhost."),
+  };
+}
+
 function parseSharedLogin(value: unknown): ProxyConfig["shared_login"] {
   if (value === undefined) return { ...DEFAULT_SHARED_LOGIN };
   if (typeof value !== "object" || value === null || Array.isArray(value))
@@ -298,6 +313,8 @@ function parseSharedLogin(value: unknown): ProxyConfig["shared_login"] {
     enabled: enabled ?? DEFAULT_SHARED_LOGIN.enabled,
     listen: listen ?? DEFAULT_SHARED_LOGIN.listen,
     refresh: refresh ?? DEFAULT_SHARED_LOGIN.refresh,
+    ...SWITCHES_ON,
+    ...parseSwitches(value as Record<string, unknown>, "invalid proxy config: shared_login."),
   };
 }
 
@@ -309,6 +326,7 @@ export async function openProxyConfigStore(path: string): Promise<ProxyConfigSto
     prefer_flex_targets: true,
     search_broker: copySearchBroker(DEFAULT_SEARCH_BROKER),
     routed_agents: { enabled: false, instructions: "", prefer_native_spawn_models: false },
+    localhost: { ...SWITCHES_ON },
     shared_login: { ...DEFAULT_SHARED_LOGIN },
   };
   try {
@@ -326,6 +344,7 @@ export async function openProxyConfigStore(path: string): Promise<ProxyConfigSto
         : { routing_only_fast_mode: { ...config.routing_only_fast_mode } }),
       search_broker: copySearchBroker(config.search_broker),
       routed_agents: { ...config.routed_agents },
+      localhost: { ...config.localhost },
       shared_login: { ...config.shared_login },
       ...(config.route_sources === undefined
         ? {}
@@ -344,6 +363,7 @@ export async function openProxyConfigStore(path: string): Promise<ProxyConfigSto
         routing_only_fast_mode: value.routing_only_fast_mode ?? config.routing_only_fast_mode,
         search_broker: value.search_broker ?? config.search_broker,
         routed_agents: value.routed_agents ?? config.routed_agents,
+        localhost: value.localhost ?? config.localhost,
         shared_login: value.shared_login ?? config.shared_login,
         ...(value.route_sources === undefined && config.route_sources !== undefined
           ? { route_sources: config.route_sources }

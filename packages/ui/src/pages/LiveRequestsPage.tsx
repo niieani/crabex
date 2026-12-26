@@ -1,12 +1,15 @@
 import { useQuery } from "@tanstack/react-query";
 import { Radio } from "lucide-react";
+import { useState } from "react";
 
 import { EmptyState } from "../features/catalog/ContextInspector.tsx";
+import { ALL_SOURCES, passesFilter, SourceFilter } from "../features/sources/SourceFilter.tsx";
 import { getLiveRequests } from "../lib/api.ts";
 import { sourceLabel } from "../lib/request-source.ts";
 import type { LiveRequest, LiveRequestState } from "../lib/types.ts";
 
 export function LiveRequestsPage() {
+  const [source, setSource] = useState(ALL_SOURCES);
   const query = useQuery({
     queryKey: ["live-requests"],
     queryFn: getLiveRequests,
@@ -20,8 +23,9 @@ export function LiveRequestsPage() {
     return <EmptyState title="Proxy API unavailable" detail={query.error.message} />;
   }
 
-  const active = query.data?.active ?? [];
-  const recent = query.data?.recent ?? [];
+  const all = [...query.data.active, ...query.data.recent];
+  const active = query.data.active.filter((request) => passesFilter(source, request.source));
+  const recent = query.data.recent.filter((request) => passesFilter(source, request.source));
   return (
     <div className="h-full overflow-y-auto p-6 lg:p-8">
       <div className="mx-auto max-w-6xl">
@@ -30,15 +34,22 @@ export function LiveRequestsPage() {
             <p className="section-label">Live proxy activity</p>
             <h1 className="mt-2 text-2xl font-semibold tracking-tight">Live traffic</h1>
           </div>
-          <span
-            className={`shrink-0 rounded-full border px-3 py-1 text-xs ${
-              active.length > 0
-                ? "border-accent/30 bg-accent-dim text-accent"
-                : "border-line text-muted"
-            }`}
-          >
-            {active.length} active
-          </span>
+          <div className="flex items-center gap-3">
+            <SourceFilter
+              value={source}
+              onChange={setSource}
+              seen={all.map((request) => request.source)}
+            />
+            <span
+              className={`shrink-0 rounded-full border px-3 py-1 text-xs ${
+                active.length > 0
+                  ? "border-accent/30 bg-accent-dim text-accent"
+                  : "border-line text-muted"
+              }`}
+            >
+              {active.length} active
+            </span>
+          </div>
         </div>
 
         {active.length === 0 ? (

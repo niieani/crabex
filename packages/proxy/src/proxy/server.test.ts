@@ -1,3 +1,4 @@
+import { SWITCHES_ON } from "../config/entrance-switches.ts";
 import {
   generateBrowserWorkaround,
   type BrowserWorkaroundSource,
@@ -2028,7 +2029,13 @@ describe("model routing and config bundle override", () => {
             version: 1,
             appsAuthRelay: true,
             local_policy_override: false,
-            shared_login: { enabled: false, listen: "127.0.0.1:8766", refresh: true },
+            localhost: { ...SWITCHES_ON },
+            shared_login: {
+              enabled: false,
+              listen: "127.0.0.1:8766",
+              refresh: true,
+              ...SWITCHES_ON,
+            },
             search_broker: {
               route: "gpt-6-luna",
               sources: ["native", "route"],
@@ -4783,7 +4790,13 @@ function routedAgentsConfig(): Pick<ProxyConfigStore, "get" | "subscribe"> {
       version: 1,
       appsAuthRelay: true,
       local_policy_override: false,
-      shared_login: { enabled: false, listen: "127.0.0.1:8766", refresh: true },
+      localhost: { ...SWITCHES_ON },
+      shared_login: {
+        enabled: false,
+        listen: "127.0.0.1:8766",
+        refresh: true,
+        ...SWITCHES_ON,
+      },
       search_broker: {
         route: "gpt-6-luna",
         sources: ["native", "route"],

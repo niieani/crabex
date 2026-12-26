@@ -111,6 +111,22 @@ sent, and `application/json` on writes. Holds even when the main listener is on 
 - Captured text can come from an untrusted client and the UI can issue Client Keys, so UI pages are
   served with a Content Security Policy that blocks inline and foreign scripts.
 
+## Switches and targeting
+
+- The pipeline asks for its transformations, routes and capture setting through the entrance of each
+  request (`throughEntrance`), so a switch also reaches open WebSockets.
+- A socket whose upstream belongs to a route drops it when Routes goes off, and the next request
+  connects to ChatGPT.
+- `shared_login` switches change only through the Shared Login API, which answers only to this
+  machine. `PUT /proxy-config` still refuses `shared_login`.
+- Transformations name keys rather than ids, like stats, so a reissued key keeps its rules.
+- The capture retention latch advances while Capture is off. Otherwise turning it on would store the
+  full history of a conversation held while it was off.
+- HTTP `/responses` bodies carry no `type`, so transformations of messages run over WebSocket only;
+  over HTTP they reach the model list. This predates the switches.
+
 ## Follow-ups
+
+- Transform messages, and count native tokens, for HTTP `/responses` requests.
 
 - Linux service unit.

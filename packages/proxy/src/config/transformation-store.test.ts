@@ -34,6 +34,26 @@ describe("transformation store", () => {
     expect((await openTransformationStore(path)).get()).toEqual(set);
   });
 
+  it("accepts source targets, also of keys that no longer exist, and rejects unknown ones", () => {
+    const set = (sources: unknown) => ({
+      version: 1,
+      transformations: [
+        {
+          id: "targeted",
+          name: "Targeted",
+          enabled: true,
+          scope: { sources },
+          target: { field: "message_text" },
+          operation: { type: "delete_part" },
+        },
+      ],
+    });
+    const targets = ["local", "shared-login", "client-key:revoked"];
+    expect(parseTransformationSet(set(targets))).toEqual(set(targets));
+    for (const invalid of ["local", ["elsewhere"], ["client-key:"], [1]])
+      expect(() => parseTransformationSet(set(invalid))).toThrow("scope.sources");
+  });
+
   it("rejects malformed persisted configuration", async () => {
     const directory = await mkdtemp(join(tmpdir(), "act-rules-"));
     const path = join(directory, "rules.json");

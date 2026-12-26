@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 
+import { isSourceTarget } from "../recording/source.ts";
 import type { Transformation, TransformationSet } from "../context/transformation.ts";
 
 export interface TransformationStore {
@@ -67,6 +68,14 @@ function validateTransformation(value: unknown): asserts value is Transformation
     typeof operation.type !== "string"
   ) {
     throw new Error("invalid transformation");
+  }
+  if (
+    scope.sources !== undefined &&
+    (!Array.isArray(scope.sources) || !scope.sources.every(isSourceTarget))
+  ) {
+    throw new Error(
+      'transformation scope.sources must list "local", "shared-login" or "client-key:<name>"',
+    );
   }
   if (target.field === "json_value" && !validJsonPath(target.jsonPath)) {
     throw new Error("JSON value target requires a non-empty path of string or integer segments");

@@ -1,3 +1,4 @@
+import { LOCAL_SOURCE } from "../recording/source.ts";
 import { describe, expect, it } from "vite-plus/test";
 
 import { transformModelDefinitions, transformResponseCreate } from "./transform.ts";
@@ -62,6 +63,7 @@ describe("transformResponseCreate", () => {
     ];
 
     const result = transformResponseCreate(payload, transformations, {
+      source: LOCAL_SOURCE,
       harness: { kind: "tui", version: "0.146.0" },
       project: "crabex",
     });
@@ -86,7 +88,7 @@ describe("transformResponseCreate", () => {
           operation: { type: "delete_part" },
         }),
       ],
-      { harness: { kind: "tui" } },
+      { source: LOCAL_SOURCE, harness: { kind: "tui" } },
     );
 
     expect(nestedToolNames(result.payload)).toEqual(["exec"]);
@@ -106,7 +108,7 @@ describe("transformResponseCreate", () => {
           },
         }),
       ],
-      { harness: { kind: "tui" } },
+      { source: LOCAL_SOURCE, harness: { kind: "tui" } },
     );
 
     expect(JSON.stringify(result.payload)).toContain("Short guidance");
@@ -132,7 +134,7 @@ describe("transformResponseCreate", () => {
           },
         }),
       ],
-      { harness: { kind: "tui" } },
+      { source: LOCAL_SOURCE, harness: { kind: "tui" } },
     );
 
     expect(result.executions[0]).toMatchObject({ status: "hit", matchCount: 1 });
@@ -163,7 +165,7 @@ describe("transformResponseCreate", () => {
           operation: { type: "delete_part" },
         }),
       ],
-      { harness: { kind: "tui" } },
+      { source: LOCAL_SOURCE, harness: { kind: "tui" } },
     );
 
     const tool = callTool(result.payload);
@@ -185,7 +187,7 @@ describe("transformResponseCreate", () => {
           operation: { type: "replace_all", find: "Keep", replacement: "Drop" },
         }),
       ],
-      { harness: { kind: "tui" } },
+      { source: LOCAL_SOURCE, harness: { kind: "tui" } },
     );
 
     expect(result.executions).toEqual([]);
@@ -207,7 +209,7 @@ describe("transformResponseCreate", () => {
           operation: { type: "replace_all", find: "shared", replacement: "scoped" },
         }),
       ],
-      { harness: { kind: "desktop" } },
+      { source: LOCAL_SOURCE, harness: { kind: "desktop" } },
     );
 
     expect(textAt(result.payload, 0)).toContain("scoped text");
@@ -242,7 +244,7 @@ describe("transformResponseCreate", () => {
           operation: { type: "replace_all", find: "Shared", replacement: "Scoped" },
         }),
       ],
-      { harness: { kind: "tui" } },
+      { source: LOCAL_SOURCE, harness: { kind: "tui" } },
     );
 
     const serialized = JSON.stringify(result.payload);
@@ -260,7 +262,7 @@ describe("transformResponseCreate", () => {
           operation: { type: "replace_all", find: "not present", replacement: "x" },
         }),
       ],
-      { harness: { kind: "tui" } },
+      { source: LOCAL_SOURCE, harness: { kind: "tui" } },
     );
 
     expect(result.payload).toEqual(payload);
@@ -284,7 +286,7 @@ describe("transformResponseCreate", () => {
           },
         }),
       ],
-      { harness: { kind: "tui" } },
+      { source: LOCAL_SOURCE, harness: { kind: "tui" } },
     );
 
     expect(result.payload).toEqual(payload);
@@ -316,7 +318,7 @@ describe("transformResponseCreate", () => {
           operation: { type: "delete_part" },
         }),
       ],
-      { harness: { kind: "desktop" } },
+      { source: LOCAL_SOURCE, harness: { kind: "desktop" } },
     );
 
     expect(result.executions[0]).toMatchObject({ status: "hit", matchCount: 1 });
@@ -349,7 +351,7 @@ describe("transformResponseCreate", () => {
           operation: { type: "delete_part" },
         }),
       ],
-      { harness: { kind: "desktop" } },
+      { source: LOCAL_SOURCE, harness: { kind: "desktop" } },
     );
 
     expect(JSON.stringify(result.payload)).not.toContain("# Remove");
@@ -397,7 +399,7 @@ describe("transformResponseCreate", () => {
           operation: { type: "delete_part" },
         }),
       ],
-      { harness: { kind: "desktop" } },
+      { source: LOCAL_SOURCE, harness: { kind: "desktop" } },
     );
 
     const serialized = JSON.stringify(result.payload);
@@ -427,7 +429,7 @@ describe("transformResponseCreate", () => {
           operation: { type: "delete_part" },
         }),
       ],
-      { harness: { kind: "desktop" } },
+      { source: LOCAL_SOURCE, harness: { kind: "desktop" } },
     );
 
     const encoded = (result.payload.client_metadata as Record<string, string>)[
@@ -457,7 +459,7 @@ describe("transformResponseCreate", () => {
           operation: { type: "replace", find: "issue_comment", replacement: "repo" },
         }),
       ],
-      { harness: { kind: "desktop" } },
+      { source: LOCAL_SOURCE, harness: { kind: "desktop" } },
     );
 
     const encoded = (result.payload.client_metadata as Record<string, string>)[
@@ -491,7 +493,7 @@ describe("transformResponseCreate", () => {
           operation: { type: "delete_part" },
         }),
       ],
-      { harness: { kind: "desktop" } },
+      { source: LOCAL_SOURCE, harness: { kind: "desktop" } },
     );
 
     const encoded = (result.payload.client_metadata as Record<string, string>)[
@@ -529,7 +531,10 @@ describe("transformModelDefinitions", () => {
 
   it("returns the same array reference when no transformations apply", () => {
     const input = models();
-    const result = transformModelDefinitions(input, [], { harness: { kind: "unknown" } });
+    const result = transformModelDefinitions(input, [], {
+      source: LOCAL_SOURCE,
+      harness: { kind: "unknown" },
+    });
     expect(result.models).toBe(input);
     expect(result.executions).toEqual([]);
 
@@ -542,7 +547,7 @@ describe("transformModelDefinitions", () => {
           operation: { type: "delete_part" },
         }),
       ],
-      { harness: { kind: "unknown" } },
+      { source: LOCAL_SOURCE, harness: { kind: "unknown" } },
     );
     expect(disabled.models).toBe(input);
   });
@@ -557,7 +562,7 @@ describe("transformModelDefinitions", () => {
           operation: { type: "replace_all", find: "Be helpful.", replacement: "Be terse." },
         }),
       ],
-      { harness: { kind: "unknown" } },
+      { source: LOCAL_SOURCE, harness: { kind: "unknown" } },
     );
     expect(result.executions).toEqual([
       // luna's instructions_template + mirrored base_instructions + terra's template
@@ -587,7 +592,7 @@ describe("transformModelDefinitions", () => {
           operation: { type: "delete_part" },
         }),
       ],
-      { harness: { kind: "unknown" } },
+      { source: LOCAL_SOURCE, harness: { kind: "unknown" } },
     );
     expect(result.executions[0]?.status).toBe("hit");
     const luna = result.models[0]!;
@@ -609,7 +614,7 @@ describe("transformModelDefinitions", () => {
           operation: { type: "replace_all", find: "Be helpful.", replacement: "Be terse." },
         }),
       ],
-      { harness: { kind: "unknown" } },
+      { source: LOCAL_SOURCE, harness: { kind: "unknown" } },
     );
     expect(result.executions).toEqual([
       { transformationId: "scoped", status: "hit", matchCount: 1 },
@@ -636,7 +641,7 @@ describe("transformModelDefinitions", () => {
           operation: { type: "delete_part" },
         }),
       ],
-      { harness: { kind: "desktop" } },
+      { source: LOCAL_SOURCE, harness: { kind: "desktop" } },
     );
     expect(result.executions).toEqual([
       { transformationId: "tui-only", status: "miss", matchCount: 0 },
@@ -651,7 +656,7 @@ describe("transformModelDefinitions", () => {
     const result = transformModelDefinitions(
       input,
       [rule({ target: { field: "tool", identifier: "tool:exec" } })],
-      { harness: { kind: "unknown" } },
+      { source: LOCAL_SOURCE, harness: { kind: "unknown" } },
     );
     expect(result.models).toBe(input);
     expect(result.executions).toEqual([]);

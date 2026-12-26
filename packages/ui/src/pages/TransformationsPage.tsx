@@ -1,7 +1,11 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowDown, ArrowUp, Trash2 } from "lucide-react";
+import { useState } from "react";
 
 import { EmptyState } from "../features/catalog/ContextInspector.tsx";
+import { SwitchOffNotice } from "../features/sources/EntranceSwitches.tsx";
+import { SourceTargetName, SourceTargetPicker } from "../features/sources/SourceTargetPicker.tsx";
+import { useClientKeyNames } from "../features/sources/use-client-keys.ts";
 import { TransformationEditor } from "../features/transformations/TransformationEditor.tsx";
 import { getTransformations, getTransformationTelemetry, putTransformations } from "../lib/api.ts";
 import type { Transformation, TransformationSet, TransformationTelemetry } from "../lib/types.ts";
@@ -41,6 +45,7 @@ export function TransformationsPage() {
             {set.transformations.length} rules
           </span>
         </div>
+        <SwitchOffNotice name="transform">These rules do not run there.</SwitchOffNotice>
         {mutation.isError ? (
           <p role="alert" className="mb-4 rounded-md bg-danger-dim p-3 text-xs text-danger">
             {mutation.error.message}
@@ -71,6 +76,15 @@ export function TransformationsPage() {
                 onToggle={() =>
                   replace(updateRule(set, rule.id, { ...rule, enabled: !rule.enabled }))
                 }
+                onRetarget={(sources) => {
+                  const { sources: _previous, ...scope } = rule.scope;
+                  return mutation.mutateAsync(
+                    updateRule(set, rule.id, {
+                      ...rule,
+                      scope: sources === undefined ? scope : { sources, ...scope },
+                    }),
+                  );
+                }}
                 onDelete={() =>
                   replace({
                     version: 1,
@@ -95,6 +109,7 @@ function RuleCard({
   index,
   onToggle,
   onDelete,
+  onRetarget,
   telemetry,
   onMove,
   pending,
@@ -104,6 +119,7 @@ function RuleCard({
   index: number;
   onToggle: () => void;
   onDelete: () => void;
+  onRetarget: (sources: string[] | undefined) => Promise<unknown>;
   telemetry?: TransformationTelemetry;
   onMove: (offset: number) => void;
   pending: boolean;
@@ -184,6 +200,7 @@ function RuleCard({
               <Tag>path:{JSON.stringify(rule.target.jsonPath)}</Tag>
             )}
           </div>
+          <RuleTarget rule={rule} pending={pending} onRetarget={onRetarget} />
           <RuleTelemetry telemetry={telemetry} />
           {"find" in rule.operation ? <CodePreview>{rule.operation.find}</CodePreview> : null}
           {"pattern" in rule.operation ? (
@@ -194,6 +211,68 @@ function RuleCard({
         </div>
       </div>
     </article>
+  );
+}
+
+function RuleTarget({
+  rule,
+  pending,
+  onRetarget,
+}: {
+  rule: Transformation;
+  pending: boolean;
+  onRetarget: (sources: string[] | undefined) => Promise<unknown>;
+}) {
+  const active = useClientKeyNames();
+  const [draft, setDraft] = useState<{ sources: string[] | undefined }>();
+  const { sources } = rule.scope;
+  if (draft === undefined)
+    return (
+      <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted">
+        <span>
+          Applies to:{" "}
+          {sources === undefined
+            ? "All traffic"
+            : sources.map((target, index) => (
+                <span key={target}>
+                  {index === 0 ? "" : ", "}
+                  <SourceTargetName target={target} active={active} />
+                </span>
+              ))}
+        </span>
+        <button
+          type="button"
+          aria-label={`Change source of ${rule.name}`}
+          className="underline hover:text-content"
+          onClick={() => setDraft({ sources })}
+        >
+          Change
+        </button>
+      </div>
+    );
+  return (
+    <div className="mt-3 max-w-sm space-y-2">
+      <SourceTargetPicker value={draft.sources} onChange={(next) => setDraft({ sources: next })} />
+      <div className="flex gap-2">
+        <button
+          type="button"
+          className="subtle-button"
+          disabled={pending || draft.sources?.length === 0}
+          onClick={() =>
+            // A failed save keeps the form open; the page shows the error.
+            void onRetarget(draft.sources).then(
+              () => setDraft(undefined),
+              () => {},
+            )
+          }
+        >
+          Save source
+        </button>
+        <button type="button" className="subtle-button" onClick={() => setDraft(undefined)}>
+          Cancel
+        </button>
+      </div>
+    </div>
   );
 }
 

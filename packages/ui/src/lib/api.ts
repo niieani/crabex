@@ -1,4 +1,5 @@
 import type {
+  EntranceSwitches,
   IssuedClientKey,
   ProxyConfigState,
   SearchBrokerConfig,
@@ -44,6 +45,7 @@ export async function patchProxyConfig(
   update: Partial<
     Pick<ProxyConfigState, "appsAuthRelay" | "prefer_flex_targets" | "routed_agents"> & {
       search_broker: Partial<SearchBrokerConfig>;
+      localhost: Partial<EntranceSwitches>;
     }
   >,
 ): Promise<ProxyConfigState> {
@@ -59,11 +61,9 @@ export async function getSharedLogin(): Promise<SharedLoginState> {
   return (await (await request(`${API}/shared-login`)).json()) as SharedLoginState;
 }
 
-export async function putSharedLogin(update: {
-  enabled?: boolean;
-  listen?: string;
-  refresh?: boolean;
-}): Promise<SharedLoginState> {
+export async function putSharedLogin(
+  update: { enabled?: boolean; listen?: string; refresh?: boolean } & Partial<EntranceSwitches>,
+): Promise<SharedLoginState> {
   const response = await request(`${API}/shared-login`, {
     method: "PUT",
     headers: { "content-type": "application/json" },

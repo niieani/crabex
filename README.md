@@ -157,6 +157,8 @@ crabex service tls status|renew|remove
 - [Anthropic Messages routes](docs/anthropic-routes.md): Claude via Anthropic or Bedrock Mantle
 - [Flex routes](docs/flex-routes.md): half-price flex processing with fallback
 - [Codex tool compatibility](docs/codex-tool-compatibility.md): tool policies, search, subagent handoff
+- [Switches](docs/switches.md): turn capture, transformations or routes off for localhost or
+  Shared Login, and limit a transformation to some sources
 - [Captures and Probes](docs/captures.md): what is recorded and how to inspect it
 - [Context inspector design](docs/context-inspector.md) and [domain language](CONTEXT.md)
 - [Apps authentication relay](docs/apps-auth-relay.md): keeping ChatGPT Apps working

@@ -169,6 +169,7 @@ async function main(): Promise<void> {
       upstreamCache: upstreamCacheStore,
       modelRoutes: effectiveModelRoutes,
       transformations: transformationStore,
+      proxyConfig,
       modelCatalog: modelCatalogStore,
     },
     { path: options.snapshotCachePath },

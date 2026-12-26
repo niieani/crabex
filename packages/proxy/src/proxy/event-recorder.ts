@@ -14,7 +14,11 @@ import { observePayload } from "../recording/payload-observation.ts";
 import type { ResponseTiming, StatsStore } from "../recording/stats-store.ts";
 import { LOCAL_SOURCE, sourceKey, type RequestSource } from "../recording/source.ts";
 import type { HarnessIdentity } from "../context/harness.ts";
-import { transformResponseCreate, type ResponseCreatePayload } from "../context/transform.ts";
+import {
+  transformResponseCreate,
+  type ResponseCreatePayload,
+  type TransformationContext,
+} from "../context/transform.ts";
 import type { Transformation, TransformationExecution } from "../context/transformation.ts";
 
 /** One per process: every source's events share a sequence, but not a retention latch. */
@@ -31,21 +35,31 @@ export class EventRecorder {
   readonly #sink: CaptureSink;
   readonly #now: () => Date;
   readonly #stats?: StatsStore;
+  readonly #captures: (source: RequestSource) => boolean;
 
+  /** `captures` is asked for every event. When it says no, stats are still counted. */
   constructor(
     sink: CaptureSink,
     now: () => Date,
     createSessionId: () => string,
     stats?: StatsStore,
+    captures: (source: RequestSource) => boolean = () => true,
   ) {
     this.#sink = sink;
     this.#now = now;
     this.#sessionId = createSessionId();
     this.#stats = stats;
+    this.#captures = captures;
   }
 
   forSource(source: RequestSource): EventRecorder {
-    const recorder = new EventRecorder(this.#sink, this.#now, () => this.#sessionId, this.#stats);
+    const recorder = new EventRecorder(
+      this.#sink,
+      this.#now,
+      () => this.#sessionId,
+      this.#stats,
+      this.#captures,
+    );
     recorder.#state = this.#state;
     recorder.#source = source;
     return recorder;
@@ -108,6 +122,8 @@ export class EventRecorder {
         : bufferFrom(value).toString(encoding === "base64" ? "base64" : "utf8");
     const observation = observePayload(payload, direction);
     const requestSummary = metadata.requestSummary ?? observation.requestSummary;
+    // Also while Capture is off: requests repeat earlier turns, so once it is on again a
+    // conversation that already started must not be stored in full.
     const mode = this.#retention().modeFor(requestSummary, observation.sessionKey);
     const common = {
       sessionId: this.#sessionId,
@@ -177,6 +193,7 @@ export class EventRecorder {
     } catch {
       // stats are best-effort
     }
+    if (!this.#captures(this.#source)) return;
     try {
       await this.#sink.record(event);
     } catch (error) {
@@ -189,8 +206,7 @@ export function processClientPayload(
   value: string | ArrayBuffer | Uint8Array,
   encoding: CaptureEncoding,
   transformations: Transformation[],
-  harness: HarnessIdentity,
-  project: string | undefined,
+  context: TransformationContext,
 ): {
   value: string | ArrayBuffer | Uint8Array;
   effectivePayload?: string;
@@ -211,7 +227,7 @@ export function processClientPayload(
   }
   const requestSummary = observePayload(original, "client_to_upstream").requestSummary;
   if (transformations.length === 0) return { value, requestSummary };
-  const result = transformResponseCreate(payload, transformations, { harness, project });
+  const result = transformResponseCreate(payload, transformations, context);
   const effectivePayload = JSON.stringify(result.payload);
   const changed = effectivePayload !== original;
   return {

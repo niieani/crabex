@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { EmptyState } from "../features/catalog/ContextInspector.tsx";
+import { EntranceSwitchList } from "../features/sources/EntranceSwitches.tsx";
 import { SharedLoginCard } from "../features/shared-login/SharedLoginCard.tsx";
 import {
   getCodexConfig,
@@ -8,6 +9,7 @@ import {
   getProxyConfig,
   putProxyConfig,
   getTlsStatus,
+  patchProxyConfig,
 } from "../lib/api.ts";
 import type { CodexConfigToggle } from "../lib/types.ts";
 
@@ -67,6 +69,7 @@ export function SetupPage() {
         )}
         <TlsCard />
         <AppsAuthRelayCard />
+        <LocalhostTrafficCard />
         <SharedLoginCard />
       </section>
     </div>
@@ -134,6 +137,34 @@ function AppsAuthRelayCard() {
         </article>
       )}
     </section>
+  );
+}
+
+function LocalhostTrafficCard() {
+  const client = useQueryClient();
+  const query = useQuery({ queryKey: ["proxy-config"], queryFn: getProxyConfig });
+  const mutation = useMutation({
+    mutationFn: patchProxyConfig,
+    onSuccess: (state) => client.setQueryData(["proxy-config"], state),
+  });
+  if (query.data === undefined) return null;
+  return (
+    <article className="mt-2 rounded-xl border border-line bg-panel p-4">
+      <h2 className="text-sm font-semibold">Requests from this machine</h2>
+      <p className="mt-3 mb-4 text-xs leading-5 text-muted">
+        What Crabex does with requests from Codex on this machine. Shared Login has its own switches
+        below. Changes apply immediately, also to open connections.
+      </p>
+      <EntranceSwitchList
+        entrance="localhost"
+        value={query.data.localhost}
+        pending={mutation.isPending}
+        onChange={(localhost) => mutation.mutate({ localhost })}
+      />
+      {mutation.isError ? (
+        <p className="mt-2 text-xs text-danger">{mutation.error.message}</p>
+      ) : null}
+    </article>
   );
 }
 

@@ -4,6 +4,7 @@ import { join } from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
+import type { EntranceSwitches } from "../config/entrance-switches.ts";
 import { parseProxyConfig } from "../config/proxy-config-store.ts";
 import type { Transformation } from "../context/transformation.ts";
 import { LoginUnavailableError } from "../proxy/native-login.ts";
@@ -22,6 +23,8 @@ const HOST_ACCOUNT = "host-account";
 const ROUTE_KEY = "route-secret";
 const TRANSPORTS = ["http", "websocket"] as const;
 type Transport = (typeof TRANSPORTS)[number];
+const ENTRANCES = ["localhost", "shared_login"] as const;
+type Entrance = (typeof ENTRANCES)[number];
 type Payload = Record<string, unknown>;
 
 const exits: Array<() => unknown> = [];
@@ -39,6 +42,14 @@ interface Seen {
   body: Payload;
   aborted: boolean;
 }
+
+const MODELS = [
+  {
+    slug: "gpt-6-astra",
+    display_name: "Astra",
+    model_messages: { instructions_template: "before" },
+  },
+];
 
 let responses = 0;
 const completed = (extra: Payload = {}) => ({
@@ -78,8 +89,7 @@ function upstream(answer: (seen: Seen) => Response | undefined = () => undefined
         serving.upgrade(request, { data: entry });
         return undefined;
       }
-      if (entry.path.endsWith("/models"))
-        return Response.json({ models: [{ slug: "gpt-6-astra", display_name: "Astra" }] });
+      if (entry.path.endsWith("/models")) return Response.json({ models: MODELS });
       return sse(completed());
     },
     websocket: {
@@ -124,12 +134,15 @@ async function host(chatgptOrigin: string, options: HostOptions = {}) {
   });
   const stats = await StatsStore.open(join(directory, "stats.json"));
   const liveRequests = new LiveRequestStore();
-  const config = parseProxyConfig({
+  let config = parseProxyConfig({
     version: 1,
     appsAuthRelay: true,
     routed_agents: { enabled: options.routedAgents ?? false },
   });
   const proxyConfigSource = { get: () => config, subscribe: () => () => {} };
+  const setSwitches = (entrance: Entrance, switches: Partial<EntranceSwitches>) => {
+    config = { ...config, [entrance]: { ...config[entrance], ...switches } };
+  };
   const shared = await openSharedPipeline({
     upstreamOrigin: chatgptOrigin,
     captureSink: sink,
@@ -201,6 +214,7 @@ async function host(chatgptOrigin: string, options: HostOptions = {}) {
     listener,
     local,
     pipeline: shared.pipeline,
+    setSwitches,
     async client(name: string) {
       const key = await keys.issue(name);
       return { ...key, base: `${listener.origin}/v1`, headers: bearer(key.secret) };
@@ -635,4 +649,248 @@ describe("Shared Login on the shared pipeline", () => {
       expect(chatgpt.seen).toEqual([]);
     },
   );
+});
+
+const BEFORE_AFTER: Transformation = {
+  id: "swap",
+  name: "swap",
+  enabled: true,
+  scope: {},
+  target: { field: "message_text" },
+  operation: { type: "replace", find: "before", replacement: "after" },
+};
+const ALL_OFF: EntranceSwitches = { capture: false, transform: false, routes: false };
+const developer = (text: string) => ({
+  type: "message",
+  role: "developer",
+  content: [{ type: "input_text", text }],
+});
+
+/** Every file below a directory, in one string. */
+async function written(directory: string): Promise<string> {
+  const files = await readdir(directory, { recursive: true, withFileTypes: true });
+  const texts = files
+    .filter((file) => file.isFile())
+    .map((file) => readFile(join(file.parentPath, file.name), "utf8"));
+  return (await Promise.all(texts)).join("\n");
+}
+
+async function getModels(client: Client) {
+  const response = await fetch(`${client.base}/models`, { headers: client.headers });
+  const text = await response.text();
+  return { text, models: (JSON.parse(text) as { models: Payload[] }).models };
+}
+
+const otherEntrance = (entrance: Entrance): Entrance =>
+  entrance === "localhost" ? "shared_login" : "localhost";
+
+describe.each(ENTRANCES)("the switches of %s", (entrance) => {
+  const clients = async (crabex: Awaited<ReturnType<typeof host>>) => {
+    const sandbox = await crabex.client("sandbox");
+    return entrance === "localhost"
+      ? { switched: crabex.localClient, other: sandbox, source: "local" }
+      : { switched: sandbox, other: crabex.localClient, source: "client-key:sandbox" };
+  };
+
+  describe.each(TRANSPORTS)("over %s", (transport) => {
+    it("Capture off writes no contents, and keeps counting tokens and requests", async () => {
+      const gateway = upstream(() =>
+        sse(completed({ output: [{ type: "message", id: "m", content: "private-answer" }] })),
+      );
+      const crabex = await host(upstream().origin, {
+        routes: [route(gateway.origin, "routed", { tool_policy: { tool_search: "translate" } })],
+        routedAgents: true,
+      });
+      const { switched, other, source } = await clients(crabex);
+      crabex.setSwitches(entrance, { capture: false });
+      const loaded = {
+        type: "tool_search_output",
+        call_id: "search",
+        status: "completed",
+        tools: [{ type: "function", name: "private_tool", parameters: {} }],
+      };
+      const input = [developer("private-prompt"), loaded];
+      expect((await turn(transport, switched, { ...ROUTED, input }, SESSION)).status).toBe(200);
+      expect((await turn(transport, switched, { ...NATIVE, input }, SESSION)).status).toBe(200);
+      await crabex.pipeline.flush();
+      await crabex.stats.flush();
+      expect(JSON.stringify(gateway.seen)).toContain("private_tool");
+      expect(await written(crabex.directory)).not.toMatch(/private/);
+      expect(await crabex.events()).toEqual([]);
+      expect(crabex.stats.routingTelemetry()).toMatchObject([
+        { routeSlug: "routed", count: 1, sources: { [source]: 1 } },
+      ]);
+      const usage = Object.values(crabex.stats.usageLedger()).flatMap((day) => Object.values(day));
+      expect(usage).toContainEqual(
+        expect.objectContaining({ routeSlug: "routed", responses: 1, inputTokens: 7 }),
+      );
+      if (transport === "websocket")
+        expect(usage).toContainEqual(
+          expect.objectContaining({ model: "gpt-example", responses: 1, inputTokens: 7 }),
+        );
+
+      await turn(transport, other, { ...ROUTED, input }, SESSION);
+      expect(await crabex.captured()).toContain("private-prompt");
+    });
+
+    it("Transform off runs no transformation", async () => {
+      const chatgpt = upstream();
+      const crabex = await host(chatgpt.origin, { transformations: [BEFORE_AFTER] });
+      const { switched, other } = await clients(crabex);
+      crabex.setSwitches(entrance, { transform: false });
+      // Codex sends no `type` over HTTP, so there only model instructions are transformed.
+      const seenBy = async (client: Client) => {
+        if (transport === "http") return (await getModels(client)).text;
+        await turn(transport, client, { ...NATIVE, input: [developer("before")] });
+        return JSON.stringify(chatgpt.seen.at(-1)?.body);
+      };
+      expect(await seenBy(switched)).toContain("before");
+      expect(crabex.stats.transformationTelemetry()).toEqual([]);
+      expect(await seenBy(other)).toContain("after");
+      crabex.setSwitches(entrance, { transform: true });
+      expect(await seenBy(switched)).toContain("after");
+    });
+
+    it("Routes off sends every model to ChatGPT and lists no routed model", async () => {
+      const chatgpt = upstream();
+      const gateway = upstream();
+      const crabex = await host(chatgpt.origin, { routes: [route(gateway.origin, "routed")] });
+      const { switched, other } = await clients(crabex);
+      crabex.setSwitches(entrance, { routes: false });
+      expect((await turn(transport, switched, ROUTED)).status).toBe(200);
+      expect(gateway.seen).toEqual([]);
+      expect(chatgpt.seen.at(-1)?.body.model).toBe("routed");
+      expect((await getModels(switched)).models.map(({ slug }) => slug)).toEqual(["gpt-6-astra"]);
+
+      expect((await turn(transport, other, ROUTED)).status).toBe(200);
+      expect(gateway.seen).toHaveLength(1);
+      expect((await getModels(other)).models.map(({ slug }) => slug)).toContain("routed");
+    });
+
+    it("all three off is a plain relay", async () => {
+      const chatgpt = upstream();
+      const crabex = await host(chatgpt.origin, {
+        routes: [route("http://127.0.0.1:1", "routed")],
+        transformations: [BEFORE_AFTER],
+        routedAgents: true,
+      });
+      const { switched } = await clients(crabex);
+      crabex.setSwitches(entrance, ALL_OFF);
+      const payload = { ...ROUTED, service_tier: "priority", input: [developer("before")] };
+      const answer = await turn(transport, switched, payload, SESSION);
+      expect(chatgpt.seen.at(-1)?.body).toEqual(
+        transport === "http" ? payload : { type: "response.create", ...payload },
+      );
+      expect(answer.text).toContain(`"id":"resp-${responses}"`);
+      expect((await getModels(switched)).text).toBe(JSON.stringify({ models: MODELS }));
+      expect(await crabex.events()).toEqual([]);
+    });
+  });
+
+  it("apply to a WebSocket that is already open", async () => {
+    const chatgpt = upstream();
+    const gateway = upstream();
+    const crabex = await host(chatgpt.origin, {
+      transformations: [BEFORE_AFTER],
+      routes: [
+        route(gateway.origin, "routed"),
+        route(gateway.origin, "routed-socket", { transport: "ws" }),
+      ],
+    });
+    const { switched } = await clients(crabex);
+    const input = [developer("before")];
+    const socketRoute = { ...ROUTED, model: "routed-socket", input };
+    const { messages, send, socket } = await connect(switched);
+    const next = async (payload: Payload) => {
+      const count = messages.length;
+      send(payload);
+      await until(() => messages.length > count);
+    };
+
+    await next(socketRoute);
+    expect(gateway.seen).toHaveLength(1);
+    const captured = (await crabex.events()).length;
+    crabex.setSwitches(entrance, ALL_OFF);
+    await next(socketRoute);
+    await next({ ...ROUTED, input });
+    expect(gateway.seen).toHaveLength(1);
+    expect(chatgpt.seen).toHaveLength(1);
+    expect(JSON.stringify(chatgpt.seen[0]?.body)).toContain("before");
+    expect(await crabex.events()).toHaveLength(captured);
+    // Two turns went to ChatGPT, and count as that rather than as the route's.
+    const usage = Object.values(crabex.stats.usageLedger()).flatMap((day) => Object.values(day));
+    expect(usage.find(({ routeSlug }) => routeSlug === undefined)?.responses).toBe(2);
+    expect(socket.readyState).toBe(WebSocket.OPEN);
+
+    crabex.setSwitches(entrance, { capture: true, transform: true, routes: true });
+    await next({ ...ROUTED, input });
+    expect(gateway.seen).toHaveLength(2);
+    expect(JSON.stringify(gateway.seen[1]?.body)).toContain("after");
+    expect((await crabex.events()).length).toBeGreaterThan(captured);
+  });
+
+  it("Routes turned on reach a WebSocket opened without them", async () => {
+    const gateway = upstream();
+    const crabex = await host(upstream().origin, { routes: [route(gateway.origin, "routed")] });
+    const { switched } = await clients(crabex);
+    crabex.setSwitches(entrance, { routes: false });
+    const { messages, send } = await connect(switched);
+    crabex.setSwitches(entrance, { routes: true });
+    send(ROUTED);
+    await until(() => messages.length === 1);
+    expect(gateway.seen).toHaveLength(1);
+  });
+
+  it("leave the other entrance alone", async () => {
+    const crabex = await host(upstream().origin);
+    const { other } = await clients(crabex);
+    crabex.setSwitches(entrance, ALL_OFF);
+    crabex.setSwitches(otherEntrance(entrance), { transform: false });
+    await turn("http", other, NATIVE);
+    expect(await crabex.events()).not.toEqual([]);
+  });
+});
+
+describe.each(TRANSPORTS)("a transformation's source target over %s", (transport) => {
+  it.each([
+    { sources: undefined, reached: ["local", "sandbox", "other"] },
+    { sources: ["local"], reached: ["local"] },
+    { sources: ["shared-login"], reached: ["sandbox", "other"] },
+    { sources: ["client-key:sandbox"], reached: ["sandbox"] },
+    { sources: ["local", "client-key:other"], reached: ["local", "other"] },
+    { sources: ["client-key:revoked"], reached: [] },
+  ])("$sources reaches $reached", async ({ sources, reached }) => {
+    const chatgpt = upstream();
+    const crabex = await host(chatgpt.origin, {
+      transformations: [{ ...BEFORE_AFTER, scope: sources === undefined ? {} : { sources } }],
+    });
+    const targets: Record<string, Client> = {
+      local: crabex.localClient,
+      sandbox: await crabex.client("sandbox"),
+      other: await crabex.client("other"),
+    };
+    const changed: string[] = [];
+    for (const [name, client] of Object.entries(targets)) {
+      let text: string;
+      if (transport === "http") ({ text } = await getModels(client));
+      else {
+        await turn(transport, client, { ...NATIVE, input: [developer("before")] });
+        text = JSON.stringify(chatgpt.seen.at(-1)?.body);
+      }
+      if (text.includes("after")) changed.push(name);
+    }
+    expect(changed).toEqual(reached);
+    if (transport === "websocket")
+      expect(crabex.stats.transformationTelemetry().map(({ hits }) => hits)).toEqual(
+        reached.length === 0 ? [] : [reached.length],
+      );
+  });
+
+  it("follows a key reissued under the same name", async () => {
+    const crabex = await host(upstream().origin, {
+      transformations: [{ ...BEFORE_AFTER, scope: { sources: ["client-key:sandbox"] } }],
+    });
+    await crabex.keys.revoke((await crabex.client("sandbox")).id);
+    expect((await getModels(await crabex.client("sandbox"))).text).toContain("after");
+  });
 });

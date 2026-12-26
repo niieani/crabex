@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 
+import { EntranceSwitchList } from "../sources/EntranceSwitches.tsx";
 import { getSharedLogin, issueClientKey, putSharedLogin, revokeClientKey } from "../../lib/api.ts";
 import type { ClientKeySummary, IssuedClientKey, SharedLoginState } from "../../lib/types.ts";
 
@@ -41,7 +42,11 @@ export function SharedLoginCard() {
   const query = useQuery({ queryKey: QUERY_KEY, queryFn: getSharedLogin });
   const save = useMutation({
     mutationFn: putSharedLogin,
-    onSuccess: (state) => client.setQueryData(QUERY_KEY, state),
+    onSuccess: (state) => {
+      client.setQueryData(QUERY_KEY, state);
+      // Other pages read the switches from there.
+      void client.invalidateQueries({ queryKey: ["proxy-config"] });
+    },
   });
   const state = query.data;
 
@@ -68,8 +73,7 @@ export function SharedLoginCard() {
           <p className="mt-3 text-xs leading-5 text-muted">
             Lets other Codex instances use this machine's ChatGPT login through issued keys, so they
             hold no ChatGPT credential and cannot reach your Apps. It runs on its own listener,
-            which serves model traffic only and never this page. Its traffic is not captured,
-            routed, or transformed.
+            which serves model traffic only and never this page.
           </p>
           {state.enabledOverride !== undefined ? (
             <p className="mt-2 text-xs text-muted">
@@ -84,6 +88,14 @@ export function SharedLoginCard() {
             pending={save.isPending}
             onToggle={() => save.mutate({ refresh: !state.refresh })}
           />
+          <div className="mt-4 border-t border-line pt-4">
+            <EntranceSwitchList
+              entrance="Shared Login"
+              value={state}
+              pending={save.isPending}
+              onChange={(update) => save.mutate(update)}
+            />
+          </div>
           <ListenSettings
             state={state}
             pending={save.isPending}

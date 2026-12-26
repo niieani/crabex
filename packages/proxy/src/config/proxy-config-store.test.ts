@@ -1,4 +1,5 @@
-import { mkdtemp, readFile } from "node:fs/promises";
+import { SWITCHES_ON } from "./entrance-switches.ts";
+import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vite-plus/test";
@@ -19,7 +20,13 @@ describe("proxy config", () => {
         native_model: "gpt-6-luna",
       },
       routed_agents: { enabled: false, instructions: "", prefer_native_spawn_models: false },
-      shared_login: { enabled: false, listen: "127.0.0.1:8766", refresh: true },
+      localhost: SWITCHES_ON,
+      shared_login: {
+        enabled: false,
+        listen: "127.0.0.1:8766",
+        refresh: true,
+        ...SWITCHES_ON,
+      },
     });
     const observed: boolean[] = [];
     const unsubscribe = store.subscribe(() => observed.push(store.get().appsAuthRelay));
@@ -36,7 +43,13 @@ describe("proxy config", () => {
         native_model: "gpt-6-luna",
       },
       routed_agents: { enabled: false, instructions: "", prefer_native_spawn_models: false },
-      shared_login: { enabled: false, listen: "127.0.0.1:8766", refresh: true },
+      localhost: SWITCHES_ON,
+      shared_login: {
+        enabled: false,
+        listen: "127.0.0.1:8766",
+        refresh: true,
+        ...SWITCHES_ON,
+      },
     });
     expect((await openProxyConfigStore(path)).get().appsAuthRelay).toBe(false);
     unsubscribe();
@@ -56,7 +69,13 @@ describe("proxy config", () => {
         native_model: "gpt-6-luna",
       },
       routed_agents: { enabled: false, instructions: "", prefer_native_spawn_models: false },
-      shared_login: { enabled: false, listen: "127.0.0.1:8766", refresh: true },
+      localhost: SWITCHES_ON,
+      shared_login: {
+        enabled: false,
+        listen: "127.0.0.1:8766",
+        refresh: true,
+        ...SWITCHES_ON,
+      },
     });
     expect(() => parseProxyConfig({ version: 1, search_broker: { route: "" } })).toThrow(
       "search_broker.route",
@@ -110,13 +129,14 @@ describe("proxy config", () => {
       enabled: false,
       listen: "127.0.0.1:8766",
       refresh: true,
+      ...SWITCHES_ON,
     });
     expect(
       parseProxyConfig({ version: 1, shared_login: { enabled: true, listen: "0.0.0.0:9000" } })
         .shared_login,
-    ).toEqual({ enabled: true, listen: "0.0.0.0:9000", refresh: true });
+    ).toEqual({ enabled: true, listen: "0.0.0.0:9000", refresh: true, ...SWITCHES_ON });
     expect(parseProxyConfig({ version: 1, shared_login: { refresh: false } }).shared_login).toEqual(
-      { enabled: false, listen: "127.0.0.1:8766", refresh: false },
+      { enabled: false, listen: "127.0.0.1:8766", refresh: false, ...SWITCHES_ON },
     );
     expect(() => parseProxyConfig({ version: 1, shared_login: { refresh: 1 } })).toThrow(
       /shared_login.refresh/,
@@ -126,6 +146,32 @@ describe("proxy config", () => {
     );
     expect(() => parseProxyConfig({ version: 1, shared_login: { listen: "nope" } })).toThrow(
       /listen/,
+    );
+  });
+
+  it("has every switch on for a config from before they existed, and keeps the ones turned off", async () => {
+    const path = join(await mkdtemp(join(tmpdir(), "act-config-")), "config.json");
+    await writeFile(
+      path,
+      JSON.stringify({ version: 1, shared_login: { enabled: true, listen: "127.0.0.1:9000" } }),
+    );
+    const store = await openProxyConfigStore(path);
+    expect(store.get().localhost).toEqual(SWITCHES_ON);
+    expect(store.get().shared_login).toMatchObject(SWITCHES_ON);
+
+    await store.replace({ ...store.get(), localhost: { ...SWITCHES_ON, routes: false } });
+    // An update that does not mention the switches keeps them.
+    await store.replace({ version: 1, appsAuthRelay: false });
+    const reopened = (await openProxyConfigStore(path)).get();
+    expect(reopened.localhost).toEqual({ capture: true, transform: true, routes: false });
+    expect(reopened.shared_login).toMatchObject(SWITCHES_ON);
+
+    expect(() => parseProxyConfig({ version: 1, localhost: { capture: "no" } })).toThrow(
+      /localhost.capture/,
+    );
+    expect(() => parseProxyConfig({ version: 1, localhost: [] })).toThrow(/localhost/);
+    expect(() => parseProxyConfig({ version: 1, shared_login: { routes: 0 } })).toThrow(
+      /shared_login.routes/,
     );
   });
 

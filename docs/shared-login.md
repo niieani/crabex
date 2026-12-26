@@ -127,6 +127,9 @@ A checked request goes through the same pipeline as Codex on the host:
   the same [retention](captures.md#retention) rules as its own. Neither the Client Key nor the
   login is recorded.
 
+The first three can be [switched off](switches.md) for Shared Login, without changing what happens
+to Codex on the host. A transformation can also [apply to some keys only](switches.md#transformations-for-some-sources).
+
 Codex on the client needs nothing extra. The [Apps relay](apps-auth-relay.md), UI and local API
 stay out of reach.
 
@@ -154,7 +157,7 @@ key, starts fresh. All clients share one ChatGPT account, so a client can only c
 | `--codex-bin <path>`                  | Codex that renews the login (default `codex` on PATH; `service install` pins the one it finds) |
 
 Settings saved from the UI live in the proxy config as
-`"shared_login": { "enabled": false, "listen": "127.0.0.1:8766", "refresh": true }`.
+`"shared_login": { "enabled": false, "listen": "127.0.0.1:8766", "refresh": true, "capture": true, "transform": true, "routes": true }`.
 
 ## Limitations
 

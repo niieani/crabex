@@ -10,6 +10,8 @@ export interface Transformation {
 }
 
 export interface TransformationScope {
+  /** Targets as in `targetsSource`: `local`, `shared-login` or `client-key:<name>`. */
+  sources?: string[];
   harnesses?: HarnessKind[];
   models?: string[];
   projects?: string[];

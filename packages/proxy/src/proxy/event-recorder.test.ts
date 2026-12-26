@@ -56,6 +56,52 @@ describe("EventRecorder usage attribution", () => {
     expect(events).toHaveLength(2);
   });
 
+  it("stores nothing while Capture is off, and no conversation that started meanwhile", async () => {
+    const stats = await StatsStore.open(
+      join(await mkdtemp(join(tmpdir(), "act-er-")), "stats.json"),
+    );
+    const events: CaptureEvent[] = [];
+    let capture = false;
+    const recorder = new EventRecorder(
+      { record: async (event) => void events.push(event) },
+      () => new Date("2026-09-11T00:00:00.000Z"),
+      () => "session",
+      stats,
+      (source) => source.kind !== "local" || capture,
+    );
+    const shared = recorder.forSource({ kind: "client-key", id: "key-1", name: "sandbox" });
+    const request = JSON.stringify({
+      type: "response.create",
+      model: "gpt-example",
+      input: [
+        { type: "message", role: "user", content: [{ type: "input_text", text: "private words" }] },
+      ],
+    });
+    const completed = JSON.stringify({
+      type: "response.completed",
+      response: { model: "gpt-example", usage: { input_tokens: 10, output_tokens: 5 } },
+    });
+    const send = async (to: EventRecorder) => {
+      await to.record("websocket", "client_to_upstream", request, "utf8");
+      await to.record("websocket", "upstream_to_client", completed, "utf8");
+    };
+
+    await send(recorder);
+    expect(events).toEqual([]);
+    expect(Object.values(stats.usageLedger())[0]?.["gpt-example"]?.responses).toBe(1);
+
+    // The other entrance has its own switch.
+    await send(shared);
+    expect(events).toHaveLength(2);
+    expect(events[0]?.payloadMode).toBe("full");
+
+    capture = true;
+    events.length = 0;
+    await send(recorder);
+    expect(events.map((event) => event.payloadMode)).toEqual(["metadata", "metadata"]);
+    expect(JSON.stringify(events)).not.toContain("private words");
+  });
+
   it("does not double-count routing when usageFor is attached to upstream events", async () => {
     const stats = await StatsStore.open(
       join(await mkdtemp(join(tmpdir(), "act-er-")), "stats.json"),

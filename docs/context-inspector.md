@@ -137,6 +137,10 @@ Original payload
   → effective payload
 ```
 
+A rule may also be limited to [sources](switches.md#transformations-for-some-sources): this machine,
+all of Shared Login, or specific Client Keys. This decides whether the rule applies; it does not
+change its layer.
+
 Rules are best-effort and must never block a user request. Zero matches are an ordinary no-op. A malformed rule is isolated: its candidate mutation is discarded, its error is recorded, and subsequent rules continue against the last valid payload. Every eligible rule records a hit, miss, or error plus its match count. The UI aggregates these outcomes so stale rules are visible without making request delivery brittle. Captures remain immutable; transformed payloads are recorded alongside originals.
 
 Runtime statuses:

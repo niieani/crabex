@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   index: vi.fn(),
   detail: vi.fn(),
   preview: vi.fn(),
+  config: vi.fn(),
 }));
 vi.mock("@tanstack/react-router", () => ({
   useSearch: () => ({ capture: mocks.capture }),
@@ -22,6 +23,8 @@ vi.mock("../lib/api.ts", () => ({
   previewSnapshot: mocks.preview,
   getTransformations: async () => ({ version: 1, transformations: [] }),
   putTransformations: vi.fn(),
+  getProxyConfig: mocks.config,
+  getSharedLogin: async () => ({ keys: [{ name: "idle" }] }),
 }));
 vi.mock("../features/catalog/ContextInspector.tsx", () => ({
   ContextInspector: ({ snapshot }: { snapshot: { model: string } }) => (
@@ -32,10 +35,12 @@ vi.mock("../features/catalog/ContextInspector.tsx", () => ({
 afterEach(() => {
   cleanup();
   mocks.capture = undefined;
-  vi.clearAllMocks();
+  vi.resetAllMocks();
 });
 
-function setup(detailOverrides: Record<string, unknown> = {}) {
+const on = { capture: true, transform: true, routes: true };
+
+function setup(detailOverrides: Record<string, unknown> = {}, localhost = on) {
   const summary = {
     id: "s:1",
     sessionId: "s",
@@ -47,6 +52,7 @@ function setup(detailOverrides: Record<string, unknown> = {}) {
     characters: 10000,
     revision: "one",
   };
+  mocks.config.mockResolvedValue({ localhost, shared_login: on });
   mocks.index.mockResolvedValue([summary]);
   mocks.detail.mockResolvedValue({ ...summary, parts: [], ...detailOverrides });
   mocks.preview.mockResolvedValue({ ...summary, model: "preview-model", parts: [] });
@@ -61,6 +67,26 @@ function setup(detailOverrides: Record<string, unknown> = {}) {
 }
 
 describe("capture browser", () => {
+  it("filters by source, and says when an entrance's requests are not captured", async () => {
+    const user = userEvent.setup();
+    setup({}, { ...on, capture: false });
+    await screen.findByText("sample-model");
+    expect(screen.getByRole("status").textContent).toContain("Capture is off for localhost");
+    const filter = screen.getByRole("combobox", { name: "Filter source" });
+    await user.selectOptions(filter, "Local");
+    expect(screen.getByRole("heading", { level: 2 }).textContent).toBe(
+      "Capture is off for localhost",
+    );
+    await user.selectOptions(
+      filter,
+      await screen.findByRole("option", { name: "Client Key idle" }),
+    );
+    expect(screen.getByText("No matching captures")).toBeTruthy();
+    await user.selectOptions(filter, "All Shared Login");
+    expect(screen.getByText("sample-model")).toBeTruthy();
+    expect(screen.queryByRole("status")).toBeNull();
+  });
+
   it("loads summaries without loading full captures or previews, and filters the list", async () => {
     const user = userEvent.setup();
     setup();

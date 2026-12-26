@@ -31,6 +31,20 @@ const options = (now: () => number, warn: (message: string) => void = () => {}) 
 });
 
 describe("persistent LRU cache", () => {
+  it("keeps an entry that must not persist in memory only, and removes its older copy", async () => {
+    const path = await pathForTest();
+    const cache = await PersistentLruCache.open(
+      path,
+      options(() => 100),
+    );
+    cache.set("key", { responseId: "resp_old" });
+    await cache.flush();
+    cache.set("key", { responseId: "resp_new" }, { persist: false });
+    await cache.flush();
+    expect(cache.get("key")).toEqual({ responseId: "resp_new" });
+    expect(JSON.parse(await readFile(path, "utf8"))).toMatchObject({ entries: [] });
+  });
+
   it("restores recent entries after a new instance opens the same file without storing raw keys", async () => {
     const path = await pathForTest();
     const first = await PersistentLruCache.open(

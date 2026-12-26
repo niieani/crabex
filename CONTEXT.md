@@ -49,7 +49,7 @@ The observed outcome of one eligible Transformation against one request: hit, mi
 _Avoid_: Validation, assertion
 
 **Transformation Scope**:
-The observation conditions and optional stable Codex segment or structured tool definition in which a Transformation is eligible to run. Scope limits where matching occurs; it does not identify the text being changed.
+The Sources, observation conditions and optional stable Codex segment or structured tool definition in which a Transformation is eligible to run. Scope limits where matching occurs; it does not identify the text being changed.
 _Avoid_: Filter
 
 **Effective Payload**:
@@ -79,6 +79,14 @@ _Avoid_: upstream, destination
 **Shared Login**:
 An optional mode in which this Crabex lends its ChatGPT login to other Codex instances through a separate, allowlisted listener. See `docs/shared-login.md`.
 _Avoid_: gateway (that names routed upstreams), relay
+
+**Entrance**:
+Where a request enters Crabex: localhost or Shared Login. Capture, Transform and Routes are switched per Entrance. See `docs/switches.md`.
+_Avoid_: listener (the socket), Source
+
+**Source**:
+Who sent a request: this machine (`local`) or one Client Key. Recorded with every capture and count.
+_Avoid_: client, origin
 
 **Client Key**:
 A secret issued by Shared Login that a client Codex uses as its API key. Only its hash is stored.
