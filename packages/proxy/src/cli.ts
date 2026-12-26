@@ -24,7 +24,11 @@ import {
 } from "./config/route-source-manager.ts";
 import { openTransformationStore } from "./config/transformation-store.ts";
 import { openUpstreamCacheStore } from "./config/upstream-cache.ts";
-import { startReverseProxy } from "./proxy/server.ts";
+import {
+  openSharedPipeline,
+  startLocalEntrance,
+  type LocalEntranceOptions,
+} from "./proxy/server.ts";
 import { TargetBreakers } from "./routing/failover.ts";
 import { openAnthropicKey } from "./proxy/anthropic/envelope.ts";
 import { modelRouteFromConfig } from "./routing/model-routes.ts";
@@ -182,33 +186,9 @@ async function main(): Promise<void> {
   const sharedLoginSource = createCodexHomeLogin(sharedLoginHome);
   let nativeLoginSeen = false;
   const codexLogin = createCodexHomeLogin(dirname(options.codexConfigPath));
-  const sharedLogin = await startSharedLoginService({
-    config: proxyConfig,
-    keys: await openClientKeyStore(options.clientKeysPath),
-    login: sharedLoginSource,
-    refresher: createLoginRefresher({
-      login: sharedLoginSource,
-      renew: createAppServerRenewal({ codexBin: options.codexBin, codexHome: sharedLoginHome }),
-      log: sharedLoginLog,
-    }),
-    upstreamOrigin: options.upstreamOrigin,
-    tls,
-    enabledOverride: options.sharedLogin,
-    listenOverride: options.sharedLoginListen,
-    log: sharedLoginLog,
-  });
-  const browserWorkaround = createBrowserWorkaroundSource(
-    codexHomeForWorkaround(options.codexConfigPath),
-  );
-  const proxy = await startReverseProxy({
-    browserWorkaround,
+  const shared = await openSharedPipeline({
     anthropicKey: await openAnthropicKey(`${options.modelRoutesPath}.anthropic-key`),
-    webUi: createWebUi(await findUiDirectory(import.meta.dirname)),
-    host: options.host,
-    tls,
-    appsAuthRelay: options.appsAuthRelay,
     proxyConfigSource: proxyConfig,
-    port: options.port,
     upstreamOrigin: options.upstreamOrigin,
     captureSink,
     transformationSource: { get: () => transformationStore.get().transformations },
@@ -222,16 +202,45 @@ async function main(): Promise<void> {
         };
       },
     },
-    configBundleSource: {
-      get: () =>
-        gateConfigBundleOverride(configBundleStore.get(), proxyConfig.get().local_policy_override),
-    },
     upstreamCache: upstreamCacheStore,
     modelCatalog: modelCatalogStore,
     sessionCacheDirectory: dirname(options.snapshotCachePath),
     breakers: targetBreakers,
     stats: statsStore,
     liveRequests,
+    project: options.project,
+  });
+  const sharedLogin = await startSharedLoginService({
+    config: proxyConfig,
+    keys: await openClientKeyStore(options.clientKeysPath),
+    login: sharedLoginSource,
+    refresher: createLoginRefresher({
+      login: sharedLoginSource,
+      renew: createAppServerRenewal({ codexBin: options.codexBin, codexHome: sharedLoginHome }),
+      log: sharedLoginLog,
+    }),
+    pipeline: shared.pipeline,
+    tls,
+    enabledOverride: options.sharedLogin,
+    listenOverride: options.sharedLoginListen,
+    log: sharedLoginLog,
+  });
+  const browserWorkaround = createBrowserWorkaroundSource(
+    codexHomeForWorkaround(options.codexConfigPath),
+  );
+  const entrance: LocalEntranceOptions = {
+    browserWorkaround,
+    webUi: createWebUi(await findUiDirectory(import.meta.dirname)),
+    host: options.host,
+    tls,
+    appsAuthRelay: options.appsAuthRelay,
+    proxyConfigSource: proxyConfig,
+    port: options.port,
+    configBundleSource: {
+      get: () =>
+        gateConfigBundleOverride(configBundleStore.get(), proxyConfig.get().local_policy_override),
+    },
+    upstreamCache: upstreamCacheStore,
     onNativeLogin: () => {
       nativeLoginSeen = true;
     },
@@ -264,7 +273,8 @@ async function main(): Promise<void> {
         proxyOrigin,
       }),
     }),
-  });
+  };
+  const proxy = startLocalEntrance(entrance, shared);
 
   modelCatalogStore.start();
   routeSourceManager.start();
@@ -276,6 +286,7 @@ async function main(): Promise<void> {
   await routeSourceManager.close();
   await sharedLogin.close();
   await proxy.close();
+  await shared.pipeline.flush();
   await captureSink.close();
   await statsStore.flush();
   await snapshotRepository.flush();

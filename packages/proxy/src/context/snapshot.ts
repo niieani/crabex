@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import type { CaptureErrorSummary, CaptureEvent, CaptureRouting } from "../recording/capture.ts";
 import type { ModelDefinition } from "../routing/model-list.ts";
 import { classifyMessage, markdownSections, type ContentSection } from "./classification.ts";
+import { LOCAL_SOURCE, sourceKey, type RequestSource } from "../recording/source.ts";
 import type { HarnessIdentity } from "./harness.ts";
 import { modelStringFields, type ModelStringField } from "./model-parts.ts";
 import { countTextTokens, tokenizationForModel } from "./token-counter.ts";
@@ -45,6 +46,7 @@ export interface ContextPart {
 export interface ContextSnapshot {
   id: string;
   sessionId: string;
+  source: RequestSource;
   timestamp: string;
   model: string;
   tokenization: { encoding: "o200k_base"; fallback: boolean };
@@ -83,23 +85,32 @@ export interface SnapshotModelContext {
   templates?: Record<string, string>;
 }
 
+interface SourceChain {
+  pending?: RequestRecord;
+  byResponseId: Map<string, RequestRecord>;
+}
+
 export function buildSnapshots(
   events: CaptureEvent[],
   models?: SnapshotModelContext,
 ): ContextSnapshot[] {
   const requests: RequestRecord[] = [];
-  const byResponseId = new Map<string, RequestRecord>();
-  let pending: RequestRecord | undefined;
+  // Sources run side by side, so each one's responses are matched only to its own requests.
+  const chains = new Map<string, SourceChain>();
 
   for (const event of [...events].sort((left, right) => left.sequence - right.sequence)) {
+    const key = sourceKey(event.source);
+    const chain: SourceChain = chains.get(key) ?? { byResponseId: new Map() };
+    chains.set(key, chain);
     const originalPayload = originalPayloadOf(event);
     const payload = effectivePayloadOf(event);
     if (payload?.type === "response.create" && event.direction === "client_to_upstream") {
-      pending = { event, payload, originalPayload: originalPayload ?? payload };
-      requests.push(pending);
+      chain.pending = { event, payload, originalPayload: originalPayload ?? payload };
+      requests.push(chain.pending);
       continue;
     }
     if (event.direction !== "upstream_to_client") continue;
+    const { pending, byResponseId } = chain;
     if (pending !== undefined && event.errorSummary !== undefined) {
       pending.errorSummary = event.errorSummary;
     }
@@ -110,12 +121,18 @@ export function buildSnapshots(
     pending.responseId = responseId;
     pending.usage = usageValue(response?.usage) ?? responseSummary?.usage;
     byResponseId.set(responseId, pending);
-    pending = undefined;
+    chain.pending = undefined;
   }
 
   return requests
     .filter((request) => request.payload.generate !== false)
-    .map((request) => snapshotFrom(request, byResponseId, models));
+    .map((request) =>
+      snapshotFrom(
+        request,
+        chains.get(sourceKey(request.event.source))?.byResponseId ?? new Map(),
+        models,
+      ),
+    );
 }
 
 function snapshotFrom(
@@ -141,6 +158,7 @@ function snapshotFrom(
   return {
     id: `${inference.event.sessionId}:${inference.event.sequence}`,
     sessionId: inference.event.sessionId,
+    source: inference.event.source ?? LOCAL_SOURCE,
     timestamp: inference.event.timestamp,
     model,
     tokenization,

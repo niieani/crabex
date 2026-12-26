@@ -17,6 +17,14 @@ export async function findUiDirectory(cliDirectory: string): Promise<string | un
   return undefined;
 }
 
+/**
+ * Captured text can come from remote Shared Login clients, and this page can issue Client Keys.
+ * The UI only renders it as text; should that ever fail, no script in it may run. Syntax
+ * highlighting compiles WebAssembly.
+ */
+const CONTENT_SECURITY_POLICY =
+  "script-src 'self' 'wasm-unsafe-eval'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'";
+
 /** Only claim UI routes: all other paths retain their upstream proxy semantics. */
 export function createWebUi(directory: string | undefined) {
   return async (request: Request): Promise<Response | undefined> => {
@@ -47,6 +55,7 @@ export function createWebUi(directory: string | undefined) {
         "cache-control":
           page || pathname === "/crabex.svg" ? "no-cache" : "public, max-age=31536000, immutable",
         "x-content-type-options": "nosniff",
+        ...(page ? { "content-security-policy": CONTENT_SECURITY_POLICY } : {}),
       },
     });
   };

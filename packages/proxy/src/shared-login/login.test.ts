@@ -3,7 +3,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vite-plus/test";
 
-import { createCodexHomeLogin, LoginUnavailableError } from "./login.ts";
+import { LoginUnavailableError } from "../proxy/native-login.ts";
+import { createCodexHomeLogin } from "./login.ts";
 
 const NOW = Date.parse("2030-01-01T00:00:00Z");
 

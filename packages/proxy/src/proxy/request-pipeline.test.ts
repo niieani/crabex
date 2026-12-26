@@ -82,8 +82,8 @@ async function entrance(nativeOrigin: string, routes: ModelRoute[] = []) {
   const server = Bun.serve({
     port: 0,
     fetch: (request, serving) =>
-      pipeline.handle(request, serving, {
-        source: { kind: "client-key", name: "sandbox" },
+      pipeline.handle(request, (data) => serving.upgrade(request, { data }), {
+        source: { kind: "client-key", id: "key-1", name: "sandbox" },
         nativeLogin: async () => ({
           authorization: `Bearer provided-${++uses}`,
           accountId: PROVIDED.account,

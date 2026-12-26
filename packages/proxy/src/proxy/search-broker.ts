@@ -14,7 +14,9 @@ import {
   routedHeaders,
   type ModelRoute,
 } from "../routing/model-routes.ts";
+import { sendWithNativeLogin, withNativeLogin, type NativeLoginSource } from "./native-login.ts";
 import { parseSseEvents } from "./responses-bridge.ts";
+import { fetchNative } from "./upstream-connection.ts";
 
 /** Each source gets its own budget, so a stalled one cannot use up the next one's. */
 const BROKER_TIMEOUT_MS = 45_000;
@@ -96,6 +98,8 @@ export function brokerErrorSummary(result: Pick<BrokerResult, "error" | "failedS
 export interface NativeSearchLogin {
   url: URL;
   headers: Record<string, string>;
+  /** Lets a search renew a refused login; omitted when the client owns the login. */
+  source?: NativeLoginSource;
 }
 
 /** An API key also arrives as a bearer token, but without an account id. */
@@ -111,6 +115,7 @@ export function nativeSearchLogin(
   incoming: Headers,
   upstreamOrigin: URL,
   cloudflareCookie?: string,
+  source?: NativeLoginSource,
 ): NativeSearchLogin | undefined {
   if (!hasNativeLogin(incoming)) return undefined;
   const headers: Record<string, string> = {};
@@ -119,7 +124,11 @@ export function nativeSearchLogin(
     if (value !== null) headers[name] = value;
   }
   if (cloudflareCookie !== undefined) headers.cookie = cloudflareCookie;
-  return { url: new URL(NATIVE_RESPONSES_PATH, upstreamOrigin), headers };
+  return {
+    url: new URL(NATIVE_RESPONSES_PATH, upstreamOrigin),
+    headers,
+    ...(source === undefined ? {} : { source }),
+  };
 }
 
 export type SearchSource =
@@ -316,10 +325,10 @@ async function searchNative(
 ): Promise<BrokerResult> {
   if (breakers.isOpen(NATIVE_QUOTA_BREAKER_KEY))
     throw new BrokerCallError({ code: "quota_exhausted" });
-  const response = await fetch(login.url, {
+  const request = (headers: Record<string, string>) => ({
     method: "POST",
     headers: {
-      ...login.headers,
+      ...headers,
       "content-type": "application/json",
       accept: "text/event-stream",
     },
@@ -340,8 +349,16 @@ async function searchNative(
       ],
     }),
     signal,
-    redirect: "manual",
+    redirect: "manual" as const,
   });
+  const { response } =
+    login.source === undefined
+      ? await fetchNative(login.url, request(login.headers))
+      : await sendWithNativeLogin(
+          login.source,
+          (current) => fetchNative(login.url, request(withNativeLogin(login.headers, current))),
+          (answer) => answer.loginRefusal,
+        );
   if (!response.ok) {
     const { status } = response;
     const quota = parseUsageLimitReset(status, response.headers, await response.text());

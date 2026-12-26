@@ -220,11 +220,46 @@ describe("file capture repository", () => {
       snapshots: [{ model: "gpt-5.6-luna" }],
     });
 
+    // Caches and captures from before sources were recorded have none; they are local.
+    const cached = JSON.parse(await readFile(cachePath, "utf8")) as {
+      snapshots: Record<string, unknown>[];
+    };
+    delete cached.snapshots[0]?.source;
+    await writeFile(cachePath, JSON.stringify(cached));
+
     // A fresh repository over an EMPTY captures dir still serves the cache.
     const empty = await mkdtemp(join(tmpdir(), "act-captures-empty-"));
     const restored = new FileCaptureRepository(empty, {}, { path: cachePath });
     await restored.load();
-    expect((await restored.list()).map((snapshot) => snapshot.model)).toEqual(["gpt-5.6-luna"]);
+    expect((await restored.list()).map(({ model, source }) => [model, source])).toEqual([
+      ["gpt-5.6-luna", { kind: "local" }],
+    ]);
+  });
+
+  it("matches each source's responses only to its own requests", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "act-captures-"));
+    const source = { kind: "client-key", id: "key-1", name: "sandbox" } as const;
+    const request = (model: string) => ({ type: "response.create", model, input: [] });
+    const done = (id: string, tokens: number) => ({
+      type: "response.completed",
+      response: { id, usage: { input_tokens: tokens, output_tokens: 1 } },
+    });
+    const events = [
+      event(1, "client_to_upstream", request("local-model")),
+      { ...event(2, "client_to_upstream", request("sandbox-model")), source },
+      event(3, "upstream_to_client", done("r1", 11)),
+      { ...event(4, "upstream_to_client", done("r2", 22)), source },
+    ];
+    await writeFile(
+      join(directory, "capture.ndjson"),
+      events.map((item) => `${JSON.stringify(item)}\n`).join(""),
+    );
+    const snapshots = await new FileCaptureRepository(directory).list();
+    expect(
+      new Set(
+        snapshots.map((item) => [item.model, item.source.kind, item.usage?.inputTokens].join(" ")),
+      ),
+    ).toEqual(new Set(["local-model local 11", "sandbox-model client-key 22"]));
   });
 
   it("previews current transformations against an immutable historical snapshot", async () => {

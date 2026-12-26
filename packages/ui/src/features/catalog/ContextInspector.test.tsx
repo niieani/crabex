@@ -32,6 +32,7 @@ afterEach(cleanup);
 
 const snapshot: ContextSnapshot = {
   id: "session:3",
+  source: { kind: "local" },
   sessionId: "session",
   timestamp: "2026-08-15T00:00:00.000Z",
   model: "gpt-5.6-luna",

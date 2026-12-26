@@ -57,6 +57,8 @@ sent, and `application/json` on writes. Holds even when the main listener is on 
 ## Lifecycle notes
 
 - WebSocket: connect upstream first, then upgrade, so refusals reach the client as HTTP statuses.
+  With model routes configured the upstream depends on the first frame, so the upgrade comes first
+  and refusals are error events with the upstream's status.
 - Revocation closes the key's open sockets via `ClientKeyStore.onRevoke`; frames re-check too.
 - Settings updates merge inside the service queue; only fields present are applied.
 - Bun keeps counting a closed WebSocket until its closing handshake ends, and `stop(true)` waits on
@@ -96,6 +98,18 @@ sent, and `application/json` on writes. Holds even when the main listener is on 
   key is read from a 0600 file by the provider's `auth.command`.
 - Verified live on the Mac with Codex 0.167.0 and the owner's login: a generation and an edit of
   a local file, both 200 through Shared Login, saved under the client's `generated_images`.
+
+## Shared pipeline
+
+- The listener verifies the key, applies `policy.ts`, and builds a new request from what passed. The
+  pipeline in `proxy/request-pipeline.ts`, shared with the localhost listener, gets that request, a
+  source and a login provider, never the Client Key.
+- Source identity: recorded data groups by key name, which is unique among active keys and survives
+  a reissue. State between requests is keyed by key id, so a reissued key cannot read the old one's.
+- The upstream stores responses per account, which all keys share. A remote client may continue only
+  a response it received on the same WebSocket.
+- Captured text can come from an untrusted client and the UI can issue Client Keys, so UI pages are
+  served with a Content Security Policy that blocks inline and foreign scripts.
 
 ## Follow-ups
 

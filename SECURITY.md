@@ -30,7 +30,9 @@ before exposing the listener beyond localhost.
 [Shared Login](docs/shared-login.md), off by default, is the one listener meant for other
 machines. It treats every Client Key holder as untrusted: an allowlist of backend paths, tool
 types, headers, and query parameters, with no access to the UI, local API, captures, or the
-login itself. Anyone holding a key can spend the host account's usage, so issue one key per
+login itself. Requests that pass are captured, transformed and routed like local ones, so the host
+stores client prompts, and text in its captures can come from an untrusted client. Anyone holding a
+key can spend the host account's usage and its paid model routes, so issue one key per
 client and revoke keys you no longer need.
 
 Request captures may contain prompts, source code, tool results, and other private

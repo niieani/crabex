@@ -39,6 +39,7 @@ function setup(detailOverrides: Record<string, unknown> = {}) {
   const summary = {
     id: "s:1",
     sessionId: "s",
+    source: { kind: "client-key", id: "key-1", name: "<b>sandbox</b>" },
     model: "sample-model",
     timestamp: "2026-09-22T00:00:00Z",
     harness: { kind: "desktop" },

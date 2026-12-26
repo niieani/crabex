@@ -4,9 +4,11 @@ import type { AddressInfo } from "node:net";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 import { WebSocketServer } from "ws";
 
+import { LoginUnavailableError } from "../proxy/native-login.ts";
 import type { ClientKeyStore, ClientKeySummary } from "./client-keys.ts";
 import { startSharedLoginListener, type SharedLoginListener } from "./listener.ts";
-import { LoginUnavailableError, type LoginSource } from "./login.ts";
+import type { LoginSource } from "./login.ts";
+import { testPipeline } from "./test-pipeline.ts";
 
 const KEY = "crabex_test";
 const ACCESS_TOKEN = "chatgpt-access-token";
@@ -97,7 +99,7 @@ async function start(source: LoginSource = login): Promise<string> {
   listener = await startSharedLoginListener({
     host: "127.0.0.1",
     port: 0,
-    upstreamOrigin,
+    pipeline: await testPipeline(upstreamOrigin),
     keys,
     login: source,
     log: () => {},
@@ -300,7 +302,7 @@ describe("Shared Login listener over HTTP", () => {
     listener = await startSharedLoginListener({
       host: "127.0.0.1",
       port: 0,
-      upstreamOrigin: "http://127.0.0.1:1",
+      pipeline: await testPipeline("http://127.0.0.1:1"),
       keys,
       login,
       log: () => {},
@@ -358,7 +360,7 @@ describe("Shared Login listener over WebSocket", () => {
     listener = await startSharedLoginListener({
       host: "127.0.0.1",
       port: 0,
-      upstreamOrigin: "http://127.0.0.1:1",
+      pipeline: await testPipeline("http://127.0.0.1:1"),
       keys,
       login,
       log: () => {},

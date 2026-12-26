@@ -1,4 +1,4 @@
-import { mkdtemp, readFile } from "node:fs/promises";
+import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 
@@ -34,6 +34,7 @@ describe("stats store", () => {
         misses: 1,
         errors: 1,
         matchCount: 0,
+        sources: { local: 2 },
         lastRunAt: second,
       },
       {
@@ -42,6 +43,7 @@ describe("stats store", () => {
         misses: 1,
         errors: 0,
         matchCount: 3,
+        sources: { local: 2 },
         lastRunAt: second,
       },
     ]);
@@ -65,9 +67,15 @@ describe("stats store", () => {
     store.recordRouting({ action: "models-advertised", routeSlugs: ["kimi-k3"] }, second);
 
     expect(store.routingTelemetry()).toEqual([
-      { action: "bundle-override", count: 1, lastSeenAt: first },
-      { action: "models-advertised", count: 1, lastSeenAt: second },
-      { action: "routed", routeSlug: "kimi-k3", count: 2, lastSeenAt: second },
+      { action: "bundle-override", count: 1, sources: { local: 1 }, lastSeenAt: first },
+      { action: "models-advertised", count: 1, sources: { local: 1 }, lastSeenAt: second },
+      {
+        action: "routed",
+        routeSlug: "kimi-k3",
+        count: 2,
+        sources: { local: 2 },
+        lastSeenAt: second,
+      },
     ]);
   });
 
@@ -117,6 +125,7 @@ describe("stats store", () => {
         action: "routed",
         routeSlug: "gpt-6-astra",
         count: 2,
+        sources: { local: 2 },
         lastSeenAt: ts,
         served: 1,
         failed: 1,
@@ -301,6 +310,7 @@ describe("stats store", () => {
     expect(ledger).toEqual({
       "2026-10-01": {
         "gpt-6-sol": {
+          source: { kind: "local" },
           model: "gpt-6-sol",
           responses: 2,
           inputTokens: 200,
@@ -311,6 +321,7 @@ describe("stats store", () => {
       },
       "2026-10-02": {
         "kimi-k3:moonshot-kimi-k3": {
+          source: { kind: "local" },
           model: "moonshot-kimi-k3",
           routeSlug: "kimi-k3",
           responses: 1,
@@ -377,6 +388,56 @@ describe("stats store", () => {
     expect(entry?.timedOutputTokens).toBe(120);
     expect(entry?.ttftSamplesMs).toEqual([420]);
     expect(entry?.tpsSamples).toEqual([60]);
+  });
+
+  it("counts each source, and one Client Key name as one source across reissues", async () => {
+    const path = await temporaryPath();
+    const store = await StatsStore.open(path);
+    const ts = "2026-10-01T10:00:00.000Z";
+    const key = (id: string) => ({ kind: "client-key", id, name: "sandbox" }) as const;
+    const usage = { inputTokens: 10, cachedTokens: 0 };
+    for (const source of [undefined, key("first"), key("reissued")]) {
+      store.recordUsage(undefined, usage, ts, "gpt-example", undefined, source);
+      store.recordRouting({ action: "models-advertised" }, ts, source);
+    }
+    await store.flush();
+
+    const reopened = await StatsStore.open(path);
+    const entries = Object.values(reopened.usageLedger()["2026-10-01"] ?? {});
+    expect(entries.map(({ source, responses }) => [source, responses])).toEqual([
+      [{ kind: "local" }, 1],
+      [key("first"), 2],
+    ]);
+    expect(reopened.routingTelemetry()).toMatchObject([
+      { count: 3, sources: { local: 1, "client-key:sandbox": 2 } },
+    ]);
+  });
+
+  it("loads counters saved before sources were recorded, as local", async () => {
+    const path = await temporaryPath();
+    const at = "2026-10-01T10:00:00.000Z";
+    const usage = { inputTokens: 5, cachedTokens: 1, outputTokens: 1, reasoningTokens: 0 };
+    const counts = { hits: 1, misses: 2, errors: 0, matchCount: 1 };
+    const route = { requests: 3, served: 3, failed: 0, totalLatencyMs: 3, lastSeenAt: at };
+    await writeFile(
+      path,
+      JSON.stringify({
+        version: 1,
+        usage: {
+          "2026-10-01": { "gpt-example": { model: "gpt-example", responses: 4, ...usage } },
+        },
+        transformations: { trim: { transformationId: "trim", ...counts, lastRunAt: at } },
+        routes: { r: { ...route, targets: {} } },
+        actions: { "routed:r": { action: "routed", routeSlug: "r", count: 3, lastSeenAt: at } },
+      }),
+    );
+    const store = await StatsStore.open(path);
+    expect(store.transformationTelemetry()).toMatchObject([{ hits: 1, sources: { local: 3 } }]);
+    expect(store.routingTelemetry()).toMatchObject([{ count: 3, sources: { local: 3 } }]);
+    store.recordUsage(undefined, { inputTokens: 5, cachedTokens: 1 }, at, "gpt-example");
+    expect(store.usageLedger()["2026-10-01"]).toMatchObject({
+      "gpt-example": { source: { kind: "local" }, responses: 5 },
+    });
   });
 });
 

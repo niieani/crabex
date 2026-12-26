@@ -6,6 +6,10 @@ import type {
   TransformationTelemetry,
 } from "../context/transformation.ts";
 import type { CaptureRouting, CaptureUsage } from "./capture.ts";
+import { LOCAL_SOURCE, sourceKey, type RequestSource } from "./source.ts";
+
+/** Counts by source key (see source.ts): `local` or `client-key:<name>`. */
+export type SourceCounts = Record<string, number>;
 
 /** Token-cache samples collected from `response.completed` usage. */
 export interface CacheUsageStats {
@@ -36,6 +40,8 @@ export interface RouteTargetStats {
 /** Per-route aggregates across all of its targets. */
 export interface RouteStats {
   requests: number;
+  /** `requests` by source key: `local` or `client-key:<name>`. */
+  sources: SourceCounts;
   served: number;
   failed: number;
   /** Requests served by a later target than the first one tried. */
@@ -52,6 +58,8 @@ export interface RoutingTelemetryEntry {
   action: string;
   routeSlug?: string;
   count: number;
+  /** `count` by source. */
+  sources: SourceCounts;
   lastSeenAt: string;
   served?: number;
   failed?: number;
@@ -83,8 +91,9 @@ export interface ResponseTiming {
 
 const MAX_TIMING_SAMPLES_PER_ENTRY = 50;
 
-/** Token totals and optional streaming performance stats for one model on one UTC day. */
+/** Token totals and optional streaming performance stats for one source and model on one UTC day. */
 export interface ModelUsageEntry {
+  source: RequestSource;
   /** Model that served the requests: the upstream model for routes, else the response model. */
   model: string;
   routeSlug?: string;
@@ -101,7 +110,7 @@ export interface ModelUsageEntry {
   tpsSamples?: number[];
 }
 
-/** Daily usage ledger: `YYYY-MM-DD` (UTC) to entries keyed by route and model. */
+/** Daily usage ledger: `YYYY-MM-DD` (UTC) to entries keyed by source, route and model. */
 export type UsageLedger = Record<string, Record<string, ModelUsageEntry>>;
 
 interface StatsFileData {
@@ -113,7 +122,13 @@ interface StatsFileData {
   /** Action counts for non-routed routing events (bundle-override, …). */
   actions: Record<
     string,
-    { action: string; routeSlug?: string; count: number; lastSeenAt: string }
+    {
+      action: string;
+      routeSlug?: string;
+      count: number;
+      sources: SourceCounts;
+      lastSeenAt: string;
+    }
   >;
 }
 
@@ -156,10 +171,10 @@ export class StatsStore {
       const parsed = JSON.parse(raw) as Partial<StatsFileData>;
       return new StatsStore(path, {
         version: 1,
-        usage: parsed.usage ?? {},
-        transformations: parsed.transformations ?? {},
+        usage: normalizeUsage(parsed.usage ?? {}),
+        transformations: withSources(parsed.transformations ?? {}, runsOf),
         routes: normalizeRoutes(parsed.routes ?? {}),
-        actions: parsed.actions ?? {},
+        actions: withSources(parsed.actions ?? {}, (action) => action.count),
       });
     } catch {
       // A corrupt cache must not break the proxy; start fresh.
@@ -167,7 +182,11 @@ export class StatsStore {
     }
   }
 
-  recordTransformations(executions: TransformationExecution[], timestamp: string): void {
+  recordTransformations(
+    executions: TransformationExecution[],
+    timestamp: string,
+    source: RequestSource = LOCAL_SOURCE,
+  ): void {
     if (executions.length === 0) return;
     for (const execution of executions) {
       const current = this.#data.transformations[execution.transformationId] ?? {
@@ -176,8 +195,10 @@ export class StatsStore {
         misses: 0,
         errors: 0,
         matchCount: 0,
+        sources: {},
         lastRunAt: timestamp,
       };
+      countSource(current.sources, source);
       current.hits += execution.status === "hit" ? 1 : 0;
       current.misses += execution.status === "miss" ? 1 : 0;
       current.errors += execution.status === "error" ? 1 : 0;
@@ -188,7 +209,11 @@ export class StatsStore {
     this.#scheduleSave();
   }
 
-  recordRouting(routing: CaptureRouting, timestamp: string): void {
+  recordRouting(
+    routing: CaptureRouting,
+    timestamp: string,
+    source: RequestSource = LOCAL_SOURCE,
+  ): void {
     const slug = routing.action === "routed" ? routing.routeSlugs?.[0] : undefined;
     const key = slug === undefined ? routing.action : `${routing.action}:${slug}`;
     const action =
@@ -197,14 +222,16 @@ export class StatsStore {
         action: routing.action,
         ...(slug === undefined ? {} : { routeSlug: slug }),
         count: 0,
+        sources: {},
         lastSeenAt: timestamp,
       } satisfies StatsFileData["actions"][string]);
     action.count += 1;
+    countSource(action.sources, source);
     if (timestamp > action.lastSeenAt) action.lastSeenAt = timestamp;
     this.#data.actions[key] = action;
 
     if (routing.action === "routed" && slug !== undefined && routing.attempts !== undefined) {
-      this.#recordRouteAttempts(slug, routing.attempts, timestamp);
+      this.#recordRouteAttempts(slug, routing.attempts, timestamp, source);
     }
     this.#scheduleSave();
   }
@@ -221,6 +248,7 @@ export class StatsStore {
     timestamp: string,
     responseModel?: string,
     timing?: ResponseTiming,
+    source: RequestSource = LOCAL_SOURCE,
   ): void {
     const slug = routing?.action === "routed" ? routing.routeSlugs?.[0] : undefined;
     const servedBy =
@@ -235,6 +263,7 @@ export class StatsStore {
       usage,
       timestamp,
       timing,
+      source,
     );
     this.#scheduleSave();
     if (routing === undefined || slug === undefined || servedBy === undefined) return;
@@ -254,12 +283,18 @@ export class StatsStore {
     routeSlug: string | undefined,
     usage: CaptureUsage,
     timestamp: string,
-    timing?: ResponseTiming,
+    timing: ResponseTiming | undefined,
+    source: RequestSource,
   ): void {
     const day = timestamp.slice(0, 10);
     const entries = (this.#data.usage[day] ??= {});
-    const key = routeSlug === undefined ? model : `${routeSlug}:${model}`;
+    const modelKey = routeSlug === undefined ? model : `${routeSlug}:${model}`;
+    // Local keys keep the form they had before other sources were recorded. A quoted name cannot
+    // run into the model after it.
+    const key =
+      source.kind === "local" ? modelKey : `client-key:${JSON.stringify(source.name)}:${modelKey}`;
     const entry = (entries[key] ??= {
+      source,
       model,
       ...(routeSlug === undefined ? {} : { routeSlug }),
       responses: 0,
@@ -305,9 +340,11 @@ export class StatsStore {
     slug: string,
     attempts: NonNullable<CaptureRouting["attempts"]>,
     timestamp: string,
+    source: RequestSource,
   ): void {
     const route = this.#data.routes[slug] ?? emptyRoute(timestamp);
     route.requests += 1;
+    countSource(route.sources, source);
     const served = attempts.at(-1)?.outcome === "served";
     route.served += served ? 1 : 0;
     route.failed += served ? 0 : 1;
@@ -432,6 +469,42 @@ export class StatsStore {
   }
 }
 
+function countSource(counts: SourceCounts, source: RequestSource): void {
+  const key = sourceKey(source);
+  counts[key] = (counts[key] ?? 0) + 1;
+}
+
+function runsOf(telemetry: TransformationTelemetry): number {
+  return telemetry.hits + telemetry.misses + telemetry.errors;
+}
+
+/** Counters saved before sources were recorded only ever counted local traffic. */
+function withSources<T extends { sources: SourceCounts }>(
+  entries: Record<string, T>,
+  total: (entry: T) => number,
+): Record<string, T> {
+  return Object.fromEntries(
+    Object.entries(entries).map(([key, entry]) => [
+      key,
+      { ...entry, sources: entry.sources ?? { local: total(entry) } },
+    ]),
+  );
+}
+
+function normalizeUsage(usage: UsageLedger): UsageLedger {
+  return Object.fromEntries(
+    Object.entries(usage).map(([day, entries]) => [
+      day,
+      Object.fromEntries(
+        Object.entries(entries).map(([key, entry]) => [
+          key,
+          { ...entry, source: entry.source ?? LOCAL_SOURCE },
+        ]),
+      ),
+    ]),
+  );
+}
+
 function average(totalMs: number, count: number): number {
   return count === 0 ? 0 : Math.round(totalMs / count);
 }
@@ -456,6 +529,7 @@ export function isFallbackServe(attempts: NonNullable<CaptureRouting["attempts"]
 function emptyRoute(timestamp: string): RouteStats {
   return {
     requests: 0,
+    sources: {},
     served: 0,
     failed: 0,
     failovers: 0,
@@ -498,6 +572,7 @@ function normalizeRoutes(routes: Record<string, RouteStats>): Record<string, Rou
       {
         ...emptyRoute(route.lastSeenAt ?? new Date(0).toISOString()),
         ...route,
+        sources: route.sources ?? { local: route.requests },
         failovers: route.failovers ?? 0,
         targets: Object.fromEntries(
           Object.entries(route.targets ?? {}).map(([model, target]) => [

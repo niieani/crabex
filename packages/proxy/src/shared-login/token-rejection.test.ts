@@ -16,6 +16,7 @@ import {
   type LoginRefresher,
 } from "./login-refresher.ts";
 import { startSharedLoginService } from "./service.ts";
+import { testPipeline } from "./test-pipeline.ts";
 
 /**
  * The 2026-12-09 outage: OpenAI revoked the shared access token days before its `exp`, and
@@ -127,7 +128,7 @@ async function start(login: LoginSource, refresher: LoginRefresher): Promise<str
   listener = await startSharedLoginListener({
     host: "127.0.0.1",
     port: 0,
-    upstreamOrigin,
+    pipeline: await testPipeline(upstreamOrigin),
     keys: {
       list: () => [{ id: "1", name: "guest", createdAt: "now" }],
       issue: async () => {
@@ -286,7 +287,7 @@ describe("Shared Login when the upstream rejects an unexpired token", () => {
       keys: await openClientKeyStore(join(directory, "client-keys.json")),
       login,
       refresher,
-      upstreamOrigin,
+      pipeline: await testPipeline(upstreamOrigin),
       log: () => {},
     });
     closeables.push(() => service.close());

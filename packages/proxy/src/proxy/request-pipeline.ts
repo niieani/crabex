@@ -81,6 +81,7 @@ import {
   type StoredResponseState,
 } from "./stored-response-continuation.ts";
 import { isModelsRequest, isResponsesPath, isResponsesRequest } from "../routing/paths.ts";
+import { rejectedLoginCode } from "./login-rejection.ts";
 import { CloudflareCookieJar } from "./cloudflare-cookie-jar.ts";
 import { observePayload } from "../recording/payload-observation.ts";
 import { CaptureFailure, EventRecorder, processClientPayload } from "./event-recorder.ts";
@@ -94,18 +95,38 @@ import {
   targetUrl,
   translatedHeaders,
 } from "./forwarding.ts";
-import { withNativeLogin, withoutNativeLogin, type NativeLoginProvider } from "./native-login.ts";
+import {
+  LoginUnavailableError,
+  sendWithNativeLogin,
+  withNativeLogin,
+  withoutNativeLogin,
+  type NativeLogin,
+  type NativeLoginSource,
+} from "./native-login.ts";
+import {
+  connectWebSocket,
+  fetchNative,
+  UpstreamRefusedError,
+  UpstreamUnreachableError,
+} from "./upstream-connection.ts";
+import type { RequestSource } from "../recording/source.ts";
 
 const DEFAULT_MAX_REQUEST_BYTES = 64 * 1024 * 1024;
 
-/** Where a request came from: this machine, or the holder of a Shared Login Client Key. */
-export type RequestSource = { kind: "local" } | { kind: "client-key"; name: string };
+/** Responses a remote client may continue on one WebSocket; Codex only uses the last. */
+const MAX_OWN_RESPONSES = 64;
 
-/** What the entrance that accepted a request knows about it. */
-export interface RequestContext {
+/**
+ * What the entrance that accepted a request knows about it. Its login is the only one sent to
+ * ChatGPT: the pipeline never forwards one from request headers.
+ */
+export interface RequestContext extends NativeLoginSource {
   source: RequestSource;
-  /** The only origin of the ChatGPT login; the pipeline never forwards one from request headers. */
-  nativeLogin: NativeLoginProvider;
+  /**
+   * Set when the client must not see details of this host, such as paths and variable names.
+   * Gets the cause of a failure, and the client gets a general message.
+   */
+  logFailure?: (cause: string) => void;
 }
 
 export interface RequestPipelineOptions {
@@ -133,16 +154,21 @@ export interface RequestPipelineOptions {
 
 /**
  * Handles requests to the native upstream and model routes, whichever listener accepted them.
- * The listener must be served with `websocket` for upgrades to work.
+ * The listener must pass its WebSocket events to `websocket`.
  */
 export interface RequestPipeline {
-  /** Resolves to undefined once the request was upgraded to a WebSocket. */
+  /**
+   * `upgrade` accepts the client's WebSocket with the given data; `request` need not be the one
+   * the client sent. Resolves to undefined once upgraded.
+   */
   handle(
     request: Request,
-    server: Bun.Server<SocketData>,
+    upgrade: (data: SocketData) => boolean,
     context: RequestContext,
   ): Promise<Response | undefined>;
   websocket: Bun.WebSocketHandler<SocketData>;
+  /** Closes a client's WebSocket and stops its upstream work, without waiting for the client. */
+  disconnect(client: Bun.ServerWebSocket<SocketData>, code: number, reason: string): void;
   /** Writes pending session state to disk. Call after the listeners have stopped. */
   flush(): Promise<void>;
 }
@@ -199,6 +225,10 @@ interface PendingNativeFailover {
 
 export interface SocketData {
   context: RequestContext;
+  /** Set once the client is gone, so nothing queued for it starts upstream work. */
+  closed: boolean;
+  /** Ids of responses this socket received; see refuseForeignResponse. */
+  ownResponses: Set<string>;
   anthropicKey: Uint8Array;
   proxyConfigSource?: Pick<ProxyConfigStore, "get">;
   responsesSocket: boolean;
@@ -271,11 +301,17 @@ export async function createRequestPipeline(
     routedAgentRegistry,
   };
   return {
-    handle: (request, server, context) =>
-      isWebSocketUpgrade(request)
-        ? upgradeWebSocket(request, server, context, dependencies)
-        : proxyHttpRequest(request, context, dependencies),
+    handle(request, upgrade, context) {
+      const scoped = { ...dependencies, recorder: dependencies.recorder.forSource(context.source) };
+      return isWebSocketUpgrade(request)
+        ? upgradeWebSocket(request, upgrade, context, scoped)
+        : proxyHttpRequest(request, context, scoped);
+    },
     websocket: socketHandler,
+    disconnect(client, code, reason) {
+      stopSocket(client.data, code, reason);
+      closeClient(client, code, reason);
+    },
     async flush() {
       await Promise.all([
         storedResponses.flush(),
@@ -312,6 +348,8 @@ const socketHandler: Bun.WebSocketHandler<SocketData> = {
     const encoding = typeof message === "string" ? "utf8" : "base64";
     data.clientToUpstream = data.clientToUpstream
       .then(async () => {
+        if (data.closed) return;
+        refuseForeignResponse(data, message);
         const processed = processClientPayload(
           message,
           encoding,
@@ -412,6 +450,7 @@ const socketHandler: Bun.WebSocketHandler<SocketData> = {
             detail: "Superseded by a new request on the same WebSocket",
           });
           data.activeRequestId = data.liveRequests.start({
+            source: data.context.source,
             transport: "websocket",
             requestedModel: liveInspected.model,
             ...(route === undefined ? {} : { routeSlug: route.model.slug }),
@@ -491,7 +530,20 @@ const socketHandler: Bun.WebSocketHandler<SocketData> = {
           if (data.connectUpstream === undefined) {
             throw new Error("upstream websocket is not open");
           }
-          const connected = await data.connectUpstream(outbound);
+          let connected: Awaited<ReturnType<typeof data.connectUpstream>>;
+          try {
+            connected = await data.connectUpstream(outbound);
+          } catch (error) {
+            const failover = data.pendingNativeFailover;
+            if (!(error instanceof LoginUnavailableError) || failover === undefined) throw error;
+            data.pendingNativeFailover = undefined;
+            finishActiveRequest(data, {
+              state: "failed",
+              detail: "ChatGPT login unavailable; failing over to upstream",
+            });
+            await runPendingFailover(data, failover);
+            return;
+          }
           outbound = connected.value;
           routing =
             connected.routing === undefined
@@ -530,34 +582,189 @@ const socketHandler: Bun.WebSocketHandler<SocketData> = {
         upstream.send(outbound);
       })
       .catch((error) => {
-        if (
-          error instanceof ToolPolicyError ||
-          error instanceof RoutedAgentsError ||
-          error instanceof ForeignHistoryError
-        ) {
-          const status = error instanceof ToolPolicyError ? 400 : 422;
-          finishActiveRequest(data, {
-            state: "failed",
-            status,
-            detail: error.message,
-          });
-          if (client.readyState === WebSocket.OPEN) {
-            client.send(wrappedErrorEvent(status, error.message));
-          }
+        if (data.closed) return;
+        if (isAnswerable(error)) {
+          const { status, event } = failureEvent(error, data.context);
+          finishActiveRequest(data, { state: "failed", status, detail: errorMessage(error) });
+          if (client.readyState === WebSocket.OPEN) client.send(event);
           return;
         }
+        data.context.logFailure?.(errorMessage(error));
         closePair(data, 1011, "capture failed");
       });
   },
   close(client, code, reason) {
-    client.data.bridgeAbort?.abort();
-    finishActiveRequest(client.data, {
-      state: "failed",
-      detail: reason || `Client WebSocket closed (${code})`,
-    });
-    if (client.data.upstream !== undefined) closeUpstream(client.data.upstream, code, reason);
+    stopSocket(client.data, code, reason);
   },
 };
+
+function stopSocket(data: SocketData, code: number, reason: string): void {
+  data.closed = true;
+  data.bridgeAbort?.abort();
+  finishActiveRequest(data, {
+    state: "failed",
+    detail: reason || `Client WebSocket closed (${code})`,
+  });
+  if (data.upstream !== undefined) closeUpstream(data.upstream, code, reason);
+}
+
+/**
+ * The headers that key state kept between requests. A remote client chooses its session ids, so
+ * the login headers it cannot choose are replaced with its key's id; `client-key:` is never a
+ * ChatGPT account.
+ */
+function sessionHeaders(headers: Headers, source: RequestSource): Headers {
+  if (source.kind === "local") return headers;
+  const scoped = new Headers(headers);
+  scoped.delete("authorization");
+  scoped.set("chatgpt-account-id", `client-key:${source.id}`);
+  return scoped;
+}
+
+/** Codex retries this code with the full request. */
+class ForeignResponseError extends Error {
+  readonly code = "previous_response_not_found";
+
+  constructor() {
+    super("Previous response not found");
+  }
+}
+
+/**
+ * Upstreams store responses per login, which all remote clients share, so a remote client may
+ * only continue a response it received on the same WebSocket. That is all Codex does. It never
+ * refers to stored items either.
+ */
+function refuseForeignResponse(
+  data: Pick<SocketData, "context" | "ownResponses">,
+  body: string | ArrayBuffer | Uint8Array,
+): void {
+  if (data.context.source.kind === "local") return;
+  const payload = inspectResponseModel(body)?.payload;
+  if (
+    Array.isArray(payload?.input) &&
+    payload.input.some((item: { type?: unknown } | null) => item?.type === "item_reference")
+  )
+    throw new ForeignResponseError();
+  const previous = payload?.previous_response_id;
+  if (previous === undefined || previous === null || previous === "") return;
+  if (typeof previous !== "string" || !data.ownResponses.has(previous))
+    throw new ForeignResponseError();
+}
+
+function rememberOwnResponse(data: SocketData, message: string | ArrayBuffer | Uint8Array): void {
+  if (data.context.source.kind === "local" || typeof message !== "string") return;
+  try {
+    const event = JSON.parse(message) as { response?: { id?: unknown } } | null;
+    const id = event?.response?.id;
+    if (typeof id !== "string" || id === "") return;
+    data.ownResponses.delete(id);
+    data.ownResponses.add(id);
+    for (const oldest of data.ownResponses) {
+      if (data.ownResponses.size <= MAX_OWN_RESPONSES) break;
+      data.ownResponses.delete(oldest);
+    }
+  } catch {
+    // Not a Responses event.
+  }
+}
+
+/** For uses where a request can do without the login, such as an optional search source. */
+async function loginIfAvailable(context: RequestContext): Promise<NativeLogin> {
+  try {
+    return await context.nativeLogin();
+  } catch (error) {
+    context.logFailure?.(errorMessage(error));
+    return {};
+  }
+}
+
+async function searchLoginFor(
+  context: RequestContext,
+  headers: Record<string, string>,
+  upstreamOrigin: URL,
+  cloudflareCookie: string | undefined,
+): Promise<NativeSearchLogin | undefined> {
+  const login = await loginIfAvailable(context);
+  return nativeSearchLogin(
+    new Headers(withNativeLogin(headers, login)),
+    upstreamOrigin,
+    cloudflareCookie,
+    { nativeLogin: async () => login, onLoginRefused: context.onLoginRefused },
+  );
+}
+
+interface Failure {
+  status: number;
+  code: string;
+  /** What a client that must not see host details is told. */
+  message: string;
+}
+
+function describeFailure(error: unknown): Failure {
+  const message = errorMessage(error);
+  if (error instanceof RequestTooLarge) return { status: 413, code: "request_too_large", message };
+  if (error instanceof ForeignResponseError) return { status: 400, code: error.code, message };
+  if (error instanceof ToolPolicyError) return { status: 400, code: "invalid_request", message };
+  if (
+    error instanceof UnreadableAgentMessage ||
+    error instanceof RoutedAgentsError ||
+    error instanceof ForeignHistoryError
+  )
+    return { status: 422, code: "invalid_request", message };
+  if (error instanceof SearchBrokerRouteError)
+    return {
+      status: 400,
+      code: "web_search_unavailable",
+      message: "No web search source is available for this model",
+    };
+  if (error instanceof RouteUnavailable)
+    return { status: 502, code: "route_unavailable", message: "Model route is unavailable" };
+  if (error instanceof LoginUnavailableError)
+    return { status: 503, code: "login_unavailable", message: "Shared Login is unavailable" };
+  if (error instanceof UpstreamUnreachableError)
+    return {
+      status: 502,
+      code: "upstream_unreachable",
+      message: "Upstream could not be reached",
+    };
+  return { status: 500, code: "internal", message: "Internal error" };
+}
+
+/** Failures of one request, after which its WebSocket stays usable. */
+function isAnswerable(error: unknown): boolean {
+  return error instanceof UpstreamRefusedError || describeFailure(error).status !== 500;
+}
+
+function failureEvent(error: unknown, context: RequestContext): { status: number; event: string } {
+  context.logFailure?.(errorMessage(error));
+  if (error instanceof UpstreamRefusedError)
+    return { status: error.status, event: wrappedErrorEvent(error.status, error.body) };
+  const { status, code, message } = describeFailure(error);
+  if (context.logFailure === undefined && !(error instanceof ForeignResponseError))
+    return { status, event: wrappedErrorEvent(status, errorMessage(error)) };
+  return {
+    status,
+    event: wrappedErrorEvent(status, JSON.stringify({ error: { code, message } })),
+  };
+}
+
+function failureResponse(error: unknown, context: RequestContext): Response {
+  if (error instanceof UpstreamRefusedError)
+    return new Response(error.body, {
+      status: error.status,
+      headers: downstreamHeaders(error.headers),
+    });
+  const { status, code, message } = describeFailure(error);
+  if (context.logFailure !== undefined) {
+    context.logFailure(errorMessage(error));
+    return Response.json({ error: { message, code } }, { status });
+  }
+  return new Response(error instanceof CaptureFailure ? "capture failed" : errorMessage(error), {
+    status,
+    headers: { "content-type": "text/plain; charset=utf-8" },
+  });
+}
 
 async function proxyHttpRequest(
   request: Request,
@@ -590,6 +797,9 @@ async function proxyHttpRequest(
     if (rawBody.byteLength > maxRequestBytes) throw new RequestTooLarge();
     const contentEncoding = request.headers.get("content-encoding")?.toLowerCase() ?? "identity";
     const body = Buffer.from(await decodeBody(rawBody, contentEncoding));
+    // Over HTTP no earlier response counts as the client's own; Codex always sends full input.
+    refuseForeignResponse({ context, ownResponses: new Set() }, body);
+    const stateHeaders = sessionHeaders(request.headers, context.source);
     const harness = classifyHarness(request.headers);
     const processed = processClientPayload(
       body,
@@ -611,6 +821,24 @@ async function proxyHttpRequest(
       delete headers["content-encoding"];
       delete headers["content-length"];
     }
+    const sendNative = async (
+      nativeHeaders: Record<string, string>,
+      nativeBody: string | ArrayBuffer | Uint8Array,
+    ): Promise<Response> => {
+      const { response } = await sendWithNativeLogin(
+        context,
+        (login) =>
+          fetchNative(target, {
+            method: request.method,
+            headers: withNativeLogin(nativeHeaders, login),
+            body: request.method === "GET" || request.method === "HEAD" ? undefined : nativeBody,
+            redirect: "manual",
+            decompress: false,
+          }),
+        (answer) => answer.loginRefusal,
+      );
+      return response;
+    };
     let outbound = processed.value;
     let routing: CaptureRouting | undefined;
     let translatedPayload: Record<string, unknown> | undefined;
@@ -646,22 +874,20 @@ async function proxyHttpRequest(
         isFastServiceTier(matchedRoute.inspected.payload)
           ? JSON.stringify(stripServiceTierFromPayload(matchedRoute.inspected.payload))
           : undefined;
-      const nativeHeaders = withNativeLogin(headers, await context.nativeLogin());
+      const nativeHeaders = { ...headers };
       if (nativeBody !== undefined) {
         captureEffectivePayload = nativeBody;
         delete nativeHeaders["content-length"];
       }
-      const nativeCandidate = await fetch(target, {
-        method: request.method,
-        headers: nativeHeaders,
-        body:
-          request.method === "GET" || request.method === "HEAD"
-            ? undefined
-            : (nativeBody ?? outbound),
-        redirect: "manual",
-        decompress: false,
-      });
-      if (!nativeCandidate.ok && isNativeFailoverStatus(nativeCandidate.status)) {
+      const nativeCandidate = await sendNative(nativeHeaders, nativeBody ?? outbound).catch(
+        (error: unknown) => {
+          if (error instanceof LoginUnavailableError) return undefined;
+          throw error;
+        },
+      );
+      if (nativeCandidate === undefined) {
+        routedRequest = matchedRoute;
+      } else if (!nativeCandidate.ok && isNativeFailoverStatus(nativeCandidate.status)) {
         const errorText = await nativeCandidate.text();
         const quota = parseUsageLimitReset(
           nativeCandidate.status,
@@ -696,11 +922,11 @@ async function proxyHttpRequest(
     const historySourceFamily =
       inspectedAgent === undefined
         ? undefined
-        : routedAgentRegistry.sourceFamily(request.headers, inspectedAgent.payload);
+        : routedAgentRegistry.sourceFamily(stateHeaders, inspectedAgent.payload);
     const agentScope =
       inspectedAgent !== undefined
         ? routedAgentRegistry.observeAgent(
-            request.headers,
+            stateHeaders,
             inspectedAgent.model,
             inspectedAgent.payload,
             targetFamily,
@@ -710,6 +936,7 @@ async function proxyHttpRequest(
       const inspected = inspectResponseModel(processed.value);
       const route = routedRequest?.route;
       liveRequestId = liveRequests.start({
+        source: context.source,
         transport: "http",
         ...(inspected === undefined ? {} : { requestedModel: inspected.model }),
         ...(route === undefined ? {} : { routeSlug: route.model.slug }),
@@ -725,13 +952,13 @@ async function proxyHttpRequest(
     if (routedRequest !== undefined) {
       const { inspected, route } = routedRequest;
       const proxyConfig = proxyConfigSource?.get();
-      const scope = agentScope ?? continuationSessionKey(request.headers);
+      const scope = agentScope ?? continuationSessionKey(stateHeaders);
       const prepared = prepareRoutedRequest({
         route,
         routes,
         payload: inspected.payload,
         search: requestUrl.search,
-        sessionKey: continuationSessionKey(request.headers),
+        sessionKey: continuationSessionKey(stateHeaders),
         sourceFamily: historySourceFamily,
         targetFamily,
         plaintextHandoffEnabled: proxyConfig?.routed_agents.enabled,
@@ -740,18 +967,14 @@ async function proxyHttpRequest(
               routedAgents: {
                 registry: routedAgentRegistry,
                 scope,
-                callerPath: routedAgentRegistry.callerPath(request.headers, inspected.payload),
+                callerPath: routedAgentRegistry.callerPath(stateHeaders, inspected.payload),
                 instructions: proxyConfig.routed_agents.instructions,
               },
             }
           : {}),
         searchBroker: {
           config: proxyConfig?.search_broker,
-          login: nativeSearchLogin(
-            new Headers(withNativeLogin(headers, await context.nativeLogin())),
-            upstreamOrigin,
-            cookies.header(),
-          ),
+          login: await searchLoginFor(context, headers, upstreamOrigin, cookies.header()),
           observedModelsBody: upstreamCache?.get().models?.body,
         },
         storedResponses,
@@ -790,14 +1013,14 @@ async function proxyHttpRequest(
         sourceFamily: historySourceFamily,
         targetFamily,
       });
-      const scope = agentScope ?? continuationSessionKey(request.headers);
+      const scope = agentScope ?? continuationSessionKey(stateHeaders);
       if (scope !== undefined && proxyConfigSource?.get().routed_agents.enabled) {
         nativeStreamRequested = inspectedAgent.payload.stream === true;
         nativeRoutedAgents = new NativeRoutedAgentsBridge(
           routedAgentModels(routes),
           scope,
           routedAgentRegistry,
-          routedAgentRegistry.callerPath(request.headers, inspectedAgent.payload),
+          routedAgentRegistry.callerPath(stateHeaders, inspectedAgent.payload),
           proxyConfigSource?.get().routed_agents.instructions,
         );
       }
@@ -851,14 +1074,7 @@ async function proxyHttpRequest(
 
     const response =
       routedRequest === undefined
-        ? (nativeHttpFallbackResponse ??
-          (await fetch(target, {
-            method: request.method,
-            headers: withNativeLogin(headers, await context.nativeLogin()),
-            body: request.method === "GET" || request.method === "HEAD" ? undefined : outbound,
-            redirect: "manual",
-            decompress: false,
-          })))
+        ? (nativeHttpFallbackResponse ?? (await sendNative(headers, outbound)))
         : await fetchWithFailover({
             route: routedRequest.route,
             signal: request.signal,
@@ -1110,21 +1326,7 @@ async function proxyHttpRequest(
     if (liveRequestId !== undefined) {
       liveRequests.finish(liveRequestId, { state: "failed", detail: errorMessage(error) });
     }
-    return new Response(error instanceof CaptureFailure ? "capture failed" : errorMessage(error), {
-      status:
-        error instanceof RequestTooLarge
-          ? 413
-          : error instanceof UnreadableAgentMessage ||
-              error instanceof RoutedAgentsError ||
-              error instanceof ForeignHistoryError
-            ? 422
-            : error instanceof ToolPolicyError || error instanceof SearchBrokerRouteError
-              ? 400
-              : error instanceof RouteUnavailable
-                ? 502
-                : 500,
-      headers: { "content-type": "text/plain; charset=utf-8" },
-    });
+    return failureResponse(error, context);
   }
 }
 
@@ -1245,7 +1447,7 @@ function trackResponseBody(
 
 async function upgradeWebSocket(
   request: Request,
-  server: Bun.Server<SocketData>,
+  upgrade: (data: SocketData) => boolean,
   context: RequestContext,
   dependencies: PipelineDependencies,
 ): Promise<Response | undefined> {
@@ -1275,10 +1477,29 @@ async function upgradeWebSocket(
     const baseHeaders = withoutNativeLogin(
       forwardedWebSocketHeaders(request.headers, cloudflareCookie),
     );
-    const nativeHeaders = async () => withNativeLogin(baseHeaders, await context.nativeLogin());
     const protocols = requestedProtocols(request.headers.get("sec-websocket-protocol"));
+    const connect = async (target: URL, headers: Record<string, string>) => {
+      const outcome = await connectWebSocket(target, headers, protocols);
+      if (outcome instanceof UpstreamRefusedError) throw outcome;
+      return outcome;
+    };
+    const connectNative = async (target: URL) => {
+      const outcome = await sendWithNativeLogin(
+        context,
+        (login) => connectWebSocket(target, withNativeLogin(baseHeaders, login), protocols),
+        (result) =>
+          result instanceof UpstreamRefusedError
+            ? rejectedLoginCode(result.status, result.headers, result.body)
+            : undefined,
+      );
+      if (outcome instanceof UpstreamRefusedError) throw outcome;
+      return outcome;
+    };
+    const stateHeaders = sessionHeaders(request.headers, context.source);
     const data: SocketData = {
       context,
+      closed: false,
+      ownResponses: new Set(),
       recorder,
       clientToUpstream: Promise.resolve(),
       upstreamToClient: Promise.resolve(),
@@ -1287,8 +1508,8 @@ async function upgradeWebSocket(
       ...(project === undefined ? {} : { project }),
       transformationSource,
       liveRequests,
-      continuationSession: continuationSessionKey(request.headers),
-      agentHeaders: request.headers,
+      continuationSession: continuationSessionKey(stateHeaders),
+      agentHeaders: stateHeaders,
       storedResponses,
       loadedTools,
       routedAgentRegistry,
@@ -1303,8 +1524,7 @@ async function upgradeWebSocket(
         getRoutes,
         search: requestUrl.search,
         baseHeaders,
-        searchLogin: async () =>
-          nativeSearchLogin(new Headers(await nativeHeaders()), upstreamOrigin, cloudflareCookie),
+        searchLogin: () => searchLoginFor(context, baseHeaders, upstreamOrigin, cloudflareCookie),
         breakers,
         upstreamCache,
       };
@@ -1322,11 +1542,17 @@ async function upgradeWebSocket(
           route === undefined
             ? defaultTarget
             : webSocketTarget(responseTargetUrl(route, requestUrl.search));
-        const headers =
+        const upstream =
           route === undefined
-            ? await nativeHeaders()
-            : routedHeaders(baseHeaders, authorizationFor(route, process.env));
-        const upstream = await connectWebSocket(target, headers, protocols);
+            ? await connectNative(target)
+            : await connect(
+                target,
+                routedHeaders(baseHeaders, authorizationFor(route, process.env)),
+              );
+        if (data.closed) {
+          upstream.close();
+          throw new Error("client websocket is not open");
+        }
         data.upstreamOrigin = {
           kind: route === undefined ? "chatgpt-websocket" : "gateway-websocket",
           url: target.toString(),
@@ -1349,24 +1575,21 @@ async function upgradeWebSocket(
           },
         };
       };
-      if (server.upgrade(request, { data })) return undefined;
+      if (upgrade(data)) return undefined;
       return new Response("WebSocket upgrade failed", { status: 500 });
     }
 
     const chatgptTarget = webSocketTarget(targetUrl(upstreamOrigin, request.url));
-    const upstream = await connectWebSocket(chatgptTarget, await nativeHeaders(), protocols);
+    const upstream = await connectNative(chatgptTarget);
     data.upstreamOrigin = { kind: "chatgpt-websocket", url: chatgptTarget.toString() };
     data.upstream = upstream;
     attachUpstream(data, upstream);
 
-    if (server.upgrade(request, { data })) return undefined;
+    if (upgrade(data)) return undefined;
     upstream.close(1011, "client upgrade failed");
     return new Response("WebSocket upgrade failed", { status: 500 });
   } catch (error) {
-    return new Response(errorMessage(error), {
-      status: 502,
-      headers: { "content-type": "text/plain; charset=utf-8" },
-    });
+    return failureResponse(error, context);
   }
 }
 
@@ -1422,19 +1645,7 @@ function queueUpstreamMessage(data: SocketData, event: MessageEvent): void {
                   detail: `Native quota reached (${quota.reason ?? "usage_limit_reached"}); failing over to upstream`,
                 });
                 data.clientToUpstream = data.clientToUpstream
-                  .then(() =>
-                    runBridgedCreate(
-                      data,
-                      failover.route,
-                      failover.inspected,
-                      failover.rawMessage,
-                      failover.encoding,
-                      failover.processed,
-                      failover.sourceFamily,
-                      failover.targetFamily,
-                      failover.agentScope,
-                    ),
-                  )
+                  .then(() => runPendingFailover(data, failover))
                   .catch(() => closePair(data, 1011, "native failover failed"));
                 return;
               }
@@ -1470,6 +1681,7 @@ function queueUpstreamMessage(data: SocketData, event: MessageEvent): void {
       if (client === undefined || client.readyState !== WebSocket.OPEN) {
         throw new Error("client websocket is not open");
       }
+      rememberOwnResponse(data, message);
       if (client.send(message) === 0) throw new Error("client websocket send failed");
       observeResponseEvent(data, message);
     })
@@ -1517,6 +1729,20 @@ function routedAgentModels(routes: readonly ModelRoute[]): { slug: string; guida
     }));
 }
 
+function runPendingFailover(data: SocketData, failover: PendingNativeFailover): Promise<void> {
+  return runBridgedCreate(
+    data,
+    failover.route,
+    failover.inspected,
+    failover.rawMessage,
+    failover.encoding,
+    failover.processed,
+    failover.sourceFamily,
+    failover.targetFamily,
+    failover.agentScope,
+  );
+}
+
 /**
  * Fulfills one response.create against an HTTP-only upstream: failover runs
  * first, the request event is recorded with the attempt trail, then the SSE
@@ -1541,6 +1767,7 @@ async function runBridgedCreate(
     detail: "Superseded by a new request on the same WebSocket",
   });
   const liveRequestId = data.liveRequests.start({
+    source: data.context.source,
     transport: "websocket",
     requestedModel: inspected.model,
     routeSlug: route.model.slug,
@@ -1630,11 +1857,7 @@ async function runBridgedCreate(
       if (prepared.agentPayload !== prepared.policyPayload)
         captureEffectivePayload = JSON.stringify(prepared.agentPayload);
       await recordRequest(routingBase);
-      await queueBridgedMessage(
-        data,
-        wrappedErrorEvent(error instanceof SearchBrokerRouteError ? 400 : 502, errorMessage(error)),
-        origin,
-      );
+      await queueBridgedMessage(data, failureEvent(error, data.context).event, origin);
       data.liveRequests.finish(liveRequestId, { state: "failed", detail: errorMessage(error) });
       if (data.activeRequestId === liveRequestId) data.activeRequestId = undefined;
       return;
@@ -1676,6 +1899,8 @@ async function runBridgedCreate(
   } = prepared;
   if (prepared.translated) captureEffectivePayload = JSON.stringify(translatedPayload);
   data.bridgeAbort = new AbortController();
+  // The client may have left while the login was read.
+  if (data.closed) data.bridgeAbort.abort();
   const result = await fetchWithFailover({
     route,
     signal: data.bridgeAbort.signal,
@@ -1836,35 +2061,12 @@ function queueBridgedMessage(
       if (client === undefined || client.readyState !== WebSocket.OPEN) {
         throw new Error("client websocket is not open");
       }
+      rememberOwnResponse(data, message);
       if (client.send(message) === 0) throw new Error("client websocket send failed");
       observeResponseEvent(data, message);
     })
     .catch(() => closePair(data, 1011, "capture failed"));
   return data.upstreamToClient;
-}
-
-function connectWebSocket(
-  url: URL,
-  headers: Record<string, string>,
-  protocols: string[],
-): Promise<WebSocket> {
-  return new Promise((resolve, reject) => {
-    const socket = new WebSocket(url, {
-      headers,
-      protocols,
-      perMessageDeflate: true,
-    });
-    const onOpen = () => {
-      socket.removeEventListener("error", onError);
-      resolve(socket);
-    };
-    const onError = () => {
-      socket.removeEventListener("open", onOpen);
-      reject(new Error("upstream WebSocket connection failed"));
-    };
-    socket.addEventListener("open", onOpen, { once: true });
-    socket.addEventListener("error", onError, { once: true });
-  });
 }
 
 class RequestTooLarge extends Error {

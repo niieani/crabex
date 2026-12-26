@@ -4,6 +4,7 @@ import {
   failedSourcesSummary,
   type BrokerResult,
 } from "../proxy/search-broker.ts";
+import { LOCAL_SOURCE, type RequestSource } from "../recording/source.ts";
 
 export type LiveRequestState =
   | "routing"
@@ -34,6 +35,7 @@ export interface BrokerUsage {
 
 export interface LiveRequest {
   id: string;
+  source: RequestSource;
   startedAt: string;
   updatedAt: string;
   completedAt?: string;
@@ -55,7 +57,7 @@ export interface LiveRequest {
 export type LiveRequestStart = Pick<
   LiveRequest,
   "transport" | "requestedModel" | "routeSlug" | "upstream" | "targetModel"
->;
+> & { source?: RequestSource };
 
 export type LiveRequestUpdate = Partial<
   Pick<
@@ -95,6 +97,7 @@ export class LiveRequestStore {
     };
     this.#requests.set(id, {
       id,
+      source: LOCAL_SOURCE,
       startedAt: at,
       updatedAt: at,
       state: "routing",

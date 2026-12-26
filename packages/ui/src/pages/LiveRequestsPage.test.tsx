@@ -10,7 +10,21 @@ vi.mock("../lib/api.ts", () => ({
     active: [],
     recent: [
       {
+        id: "request-2",
+        source: { kind: "client-key", id: "key-1", name: "<b>sandbox</b>" },
+        startedAt: "2026-09-23T00:00:00.000Z",
+        updatedAt: "2026-09-23T00:00:01.000Z",
+        completedAt: "2026-09-23T00:00:01.000Z",
+        state: "failed",
+        transport: "websocket",
+        requestedModel: "<img src=x onerror=alert(1)>",
+        upstream: "https://upstream.example/v1",
+        detail: "<script>alert(1)</script>",
+        events: [],
+      },
+      {
         id: "request-1",
+        source: { kind: "local" },
         startedAt: "2026-09-23T00:00:00.000Z",
         updatedAt: "2026-09-23T00:00:01.000Z",
         completedAt: "2026-09-23T00:00:01.000Z",
@@ -52,8 +66,21 @@ it("shows omitted tools, a refusal error, and broker usage in the live inspector
     </QueryClientProvider>,
   );
   expect(await screen.findByText("Omitted tool types: namespace, other")).toBeTruthy();
-  expect(screen.getByRole("alert").textContent).toContain("Unreadable encrypted_content");
+  expect(screen.getByText(/Unreadable encrypted_content/).getAttribute("role")).toBe("alert");
   expect(screen.getByText(/Native login \(gpt-6-luna\) ×1/).textContent).toContain(
     "120 in / 45 out",
   );
+});
+
+it("names each request's source and shows client-chosen text only as text", async () => {
+  const { container } = render(
+    <QueryClientProvider client={new QueryClient()}>
+      <LiveRequestsPage />
+    </QueryClientProvider>,
+  );
+  expect(await screen.findByText("Client Key <b>sandbox</b>")).toBeTruthy();
+  expect(screen.getByText("Local")).toBeTruthy();
+  expect(screen.getByText("<img src=x onerror=alert(1)>")).toBeTruthy();
+  expect(screen.getByText("<script>alert(1)</script>")).toBeTruthy();
+  expect(container.querySelector("img, script, b")).toBeNull();
 });

@@ -1,6 +1,8 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 
+import { LoginUnavailableError } from "../proxy/native-login.ts";
+
 export interface UpstreamCredential {
   accessToken: string;
   accountId: string;
@@ -20,10 +22,6 @@ export interface LoginSource {
   /** Safe to show: never contains token values. */
   status(): Promise<LoginStatus>;
   credential(): Promise<UpstreamCredential>;
-}
-
-export class LoginUnavailableError extends Error {
-  override readonly name = "LoginUnavailableError";
 }
 
 /**

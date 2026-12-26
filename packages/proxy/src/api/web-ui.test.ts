@@ -14,6 +14,7 @@ describe("single-port web UI", () => {
     const page = await handle(new Request("http://localhost/routes"));
     expect(await page?.text()).toContain("Crabex");
     expect(page?.headers.get("cache-control")).toBe("no-cache");
+    expect(page?.headers.get("content-security-policy")).toMatch(/^script-src 'self' /);
     const asset = await handle(new Request("http://localhost/assets/app-123.js"));
     expect(asset?.headers.get("cache-control")).toContain("immutable");
     expect((await handle(new Request("http://localhost/assets/missing.js")))?.status).toBe(404);

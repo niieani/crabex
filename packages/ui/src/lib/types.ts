@@ -104,6 +104,9 @@ export interface RoutingTelemetry {
   targets?: Record<string, RouteTargetStats>;
 }
 
+/** Where a request came from: this machine, or the holder of a Shared Login Client Key. */
+export type RequestSource = { kind: "local" } | { kind: "client-key"; id: string; name: string };
+
 export type LiveRequestState =
   | "routing"
   | "connecting"
@@ -124,6 +127,7 @@ export interface LiveRequestEvent {
 
 export interface LiveRequest {
   id: string;
+  source: RequestSource;
   startedAt: string;
   updatedAt: string;
   completedAt?: string;
@@ -156,6 +160,7 @@ export interface LiveRequestsSnapshot {
 export interface ContextSnapshot {
   id: string;
   sessionId: string;
+  source: RequestSource;
   timestamp: string;
   model: string;
   tokenization: { encoding: "o200k_base"; fallback: boolean };

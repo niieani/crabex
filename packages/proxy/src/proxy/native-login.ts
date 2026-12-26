@@ -2,6 +2,8 @@
 export interface NativeLogin {
   authorization?: string;
   accountId?: string;
+  /** Tells a renewed login from the one it replaced, without the token. */
+  expiresAt?: string;
 }
 
 /**
@@ -9,6 +11,50 @@ export interface NativeLogin {
  * a login that changes while a WebSocket stays open is picked up.
  */
 export type NativeLoginProvider = () => Promise<NativeLogin>;
+
+/** The entrance has no usable login. The message may name the owner's files: log it, never send it. */
+export class LoginUnavailableError extends Error {
+  override readonly name = "LoginUnavailableError";
+}
+
+export interface LoginRefusal {
+  login: NativeLogin;
+  /** The upstream's error code, such as `token_expired`. */
+  code: string;
+  /** False when this login was already renewed for the same request: record it, do not renew. */
+  renew: boolean;
+}
+
+/** Told when ChatGPT refuses a login; resolves to a different one to try, if there is one. */
+export type LoginRefusalHandler = (refusal: LoginRefusal) => Promise<NativeLogin | undefined>;
+
+export interface NativeLoginSource {
+  nativeLogin: NativeLoginProvider;
+  /** Omitted when the login belongs to the client, which renews it itself. */
+  onLoginRefused?: LoginRefusalHandler;
+}
+
+/**
+ * Sends with the current login and, when `refusalCode` says ChatGPT refused that login, once more
+ * with a renewed one. A refused login means the request was not acted on, so repeating it is safe.
+ */
+export async function sendWithNativeLogin<T>(
+  source: NativeLoginSource,
+  send: (login: NativeLogin) => Promise<T>,
+  refusalCode: (result: T) => string | undefined,
+): Promise<T> {
+  const login = await source.nativeLogin();
+  const result = await send(login);
+  const code = source.onLoginRefused === undefined ? undefined : refusalCode(result);
+  if (code === undefined) return result;
+  const renewed = await source.onLoginRefused?.({ login, code, renew: true });
+  if (renewed === undefined) return result;
+  const retried = await send(renewed);
+  const again = refusalCode(retried);
+  if (again !== undefined)
+    await source.onLoginRefused?.({ login: renewed, code: again, renew: false });
+  return retried;
+}
 
 /** Uses the login the client sent with its own request. */
 export function loginFromRequest(incoming: Headers): NativeLoginProvider {

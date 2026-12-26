@@ -12,13 +12,21 @@ import type {
 import { CaptureRetention } from "../recording/capture-retention.ts";
 import { observePayload } from "../recording/payload-observation.ts";
 import type { ResponseTiming, StatsStore } from "../recording/stats-store.ts";
+import { LOCAL_SOURCE, sourceKey, type RequestSource } from "../recording/source.ts";
 import type { HarnessIdentity } from "../context/harness.ts";
 import { transformResponseCreate, type ResponseCreatePayload } from "../context/transform.ts";
 import type { Transformation, TransformationExecution } from "../context/transformation.ts";
 
+/** One per process: every source's events share a sequence, but not a retention latch. */
+interface RecorderState {
+  sequence: number;
+  retention: Map<string, CaptureRetention>;
+}
+
+/** Records the traffic of one source; `forSource` gives the recorder of another. */
 export class EventRecorder {
-  #sequence = 0;
-  readonly #retention = new CaptureRetention();
+  #state: RecorderState = { sequence: 0, retention: new Map() };
+  #source: RequestSource = LOCAL_SOURCE;
   readonly #sessionId: string;
   readonly #sink: CaptureSink;
   readonly #now: () => Date;
@@ -36,6 +44,24 @@ export class EventRecorder {
     this.#stats = stats;
   }
 
+  forSource(source: RequestSource): EventRecorder {
+    const recorder = new EventRecorder(this.#sink, this.#now, () => this.#sessionId, this.#stats);
+    recorder.#state = this.#state;
+    recorder.#source = source;
+    return recorder;
+  }
+
+  /** Kept apart by source, so one client's session id cannot change how another is retained. */
+  #retention(): CaptureRetention {
+    const key = sourceKey(this.#source);
+    let retention = this.#state.retention.get(key);
+    if (retention === undefined) {
+      retention = new CaptureRetention();
+      this.#state.retention.set(key, retention);
+    }
+    return retention;
+  }
+
   /** Attributes completed-response token usage to a prior routing decision. */
   recordUsage(
     routing: CaptureRouting,
@@ -44,7 +70,14 @@ export class EventRecorder {
     timing?: ResponseTiming,
   ): void {
     try {
-      this.#stats?.recordUsage(routing, usage, this.#now().toISOString(), responseModel, timing);
+      this.#stats?.recordUsage(
+        routing,
+        usage,
+        this.#now().toISOString(),
+        responseModel,
+        timing,
+        this.#source,
+      );
     } catch {
       // stats are best-effort
     }
@@ -75,11 +108,12 @@ export class EventRecorder {
         : bufferFrom(value).toString(encoding === "base64" ? "base64" : "utf8");
     const observation = observePayload(payload, direction);
     const requestSummary = metadata.requestSummary ?? observation.requestSummary;
-    const mode = this.#retention.modeFor(requestSummary, observation.sessionKey);
+    const mode = this.#retention().modeFor(requestSummary, observation.sessionKey);
     const common = {
       sessionId: this.#sessionId,
-      sequence: ++this.#sequence,
+      sequence: ++this.#state.sequence,
       timestamp: this.#now().toISOString(),
+      source: this.#source,
       transport,
       direction,
       encoding,
@@ -120,10 +154,14 @@ export class EventRecorder {
     // rotation and retention latching; a stats failure must not break capture.
     try {
       if (metadata.transformationExecutions !== undefined) {
-        this.#stats?.recordTransformations(metadata.transformationExecutions, common.timestamp);
+        this.#stats?.recordTransformations(
+          metadata.transformationExecutions,
+          common.timestamp,
+          this.#source,
+        );
       }
       if (metadata.routing !== undefined && direction === "client_to_upstream") {
-        this.#stats?.recordRouting(metadata.routing, common.timestamp);
+        this.#stats?.recordRouting(metadata.routing, common.timestamp, this.#source);
       }
       const usage = observation.responseSummary?.usage;
       if (usage !== undefined) {
@@ -133,6 +171,7 @@ export class EventRecorder {
           common.timestamp,
           observation.responseSummary?.model,
           metadata.timing,
+          this.#source,
         );
       }
     } catch {

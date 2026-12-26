@@ -41,7 +41,8 @@ When the upstream answers a client's request with `401` and `token_expired` (or
 same rules: it skips the renewal if another Codex already did it, and concurrent rejections share
 one renewal. The refused request is then sent again with the new login; a 401 means upstream did
 not act on it. A refused WebSocket upgrade reaches the client with the upstream's status and
-error, not as a 502. Until the login changes, `GET /__crabex/api/shared-login` reports
+error, not as a 502. When the host has model routes, the client's WebSocket is accepted before
+Crabex knows which upstream it needs, so the refusal arrives as an error event with that status. Until the login changes, `GET /__crabex/api/shared-login` reports
 `login.state: "rejected"` and `renewal.rejected` with the time and the upstream's code. If the
 renewed login is refused too, Crabex waits 10 minutes before renewing again.
 
@@ -113,8 +114,34 @@ Everything else gets 403. Crabex also checks each request body and WebSocket fra
 Only headers that Codex sends are forwarded. The key and any cookies never reach upstream, and
 upstream cookies and redirects never reach the client.
 
-Shared Login traffic is never captured, routed or transformed, so client prompts are not stored
-on the host.
+## What happens to a request
+
+A checked request goes through the same pipeline as Codex on the host:
+
+- **Transformations** apply to it.
+- **[Model routes](route-sources.md)** serve it, and routed models appear in the client's model
+  list. Clients can therefore use routes the host pays for, but never see their keys: when a
+  route is unavailable, the client gets a general message and the cause goes to the host's log.
+- **Web search through the broker** can use the host's login, like a search from the host.
+- **Captures, stats and live requests** record it. Client prompts are stored on the host under
+  the same [retention](captures.md#retention) rules as its own. Neither the Client Key nor the
+  login is recorded.
+
+Codex on the client needs nothing extra. The [Apps relay](apps-auth-relay.md), UI and local API
+stay out of reach.
+
+### Telling clients apart
+
+Everything recorded carries a **source**: `local` for the host's own listener, or the Client Key's
+name and id. The UI shows it, and stats group by the name. Names are unique among active keys, so
+revoking a key and issuing a new one with the same name continues the same history. Captures keep
+the id too, which tells the two keys apart. To start a separate history, use a new name.
+
+State kept between requests (stored responses, loaded tools, routed agents, continuation sessions)
+is separated by key id instead. A client that sends another machine's session id, or a reissued
+key, starts fresh. All clients share one ChatGPT account, so a client can only continue a response
+(`previous_response_id`) that it received on the same WebSocket. Any other gets
+`previous_response_not_found`, after which Codex sends the full request.
 
 ## Command line
 
@@ -132,7 +159,8 @@ Settings saved from the UI live in the proxy config as
 ## Limitations
 
 - **Unrenewable login:** if a renewal fails, typically because the refresh token is no longer
-  valid, clients get a 503 once the access token expires. The UI shows the failure; sign in to
+  valid, clients get a 503 for ChatGPT models once the access token expires. Routed
+  models keep working. The UI shows the failure; sign in to
   Codex again in the shared Codex home.
 - **Plain HTTP:** the listener speaks plain HTTP unless Crabex has `--tls-dir`, and that
   certificate only covers `localhost`. Away from the host, use a private network or an SSH
