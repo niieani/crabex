@@ -5,8 +5,22 @@ gets a **Client Key**, which works as its API key. Those machines hold no ChatGP
 an agent running there cannot read the login, reach your ChatGPT Apps and connectors, or use the
 rest of the ChatGPT backend.
 
-Shared Login is off by default. It runs on its own listener, separate from the proxy, UI and local
-API, and that listener never serves them.
+For example, use it for personal sandboxing: your own sandboxed machines, such as VMs or containers,
+use Codex without holding your ChatGPT login.
+
+Shared Login is off by default. It runs on its own listener, separate from the UI and local API, and
+that listener never serves them. Requests that pass its checks are handled like those from Codex on
+the host.
+
+> [!IMPORTANT]
+> With Shared Login on, these are on by default:
+>
+> - **The host stores client prompts.** To stop that, turn **Capture** off for Shared Login.
+> - **Clients can use the host's model routes, which spend its configured API keys.** Clients never
+>   see the keys. To stop that, turn **Routes** off for Shared Login.
+>
+> Both switches are on the **Connection** page. Before version 1.3.0, Shared Login traffic was
+> neither stored nor routed: see [Upgrading](upgrading.md#130-shared-login-traffic-is-stored-and-routed).
 
 ## Set up the host
 
@@ -14,10 +28,12 @@ API, and that listener never serves them.
    directory (`$CODEX_HOME` or `~/.codex`). To share a dedicated login, use
    `--shared-login-codex-home <dir>` and sign in there with
    `CODEX_HOME=<dir> codex login --device-auth`.
-2. Open **Setup → Shared Login**:
+2. On the **Connection** page, under **Shared Login**:
    1. Turn it on.
    2. Choose where it listens. **This machine only** is the default, at `127.0.0.1:8766`.
-   3. Generate a key for each client.
+   3. Turn off [**Capture**, **Transform** or **Routes**](switches.md) if you don't want them for
+      clients.
+   4. Generate a key for each client.
 3. The UI shows each key once, with the client setup. Only a hash is kept, in
    `.crabex/client-keys.json`.
 
@@ -116,19 +132,43 @@ upstream cookies and redirects never reach the client.
 
 ## What happens to a request
 
-A checked request goes through the same pipeline as Codex on the host:
+A checked request goes through the same pipeline as one from Codex on the host. Only the way in and
+the login differ:
+
+|                              | Localhost                          | Shared Login                             |
+| ---------------------------- | ---------------------------------- | ---------------------------------------- |
+| Who can send requests        | Anything that reaches the listener | Holders of a Client Key                  |
+| What is accepted             | Every request                      | The [allowlist](#what-a-key-can-reach)   |
+| Login for ChatGPT            | The one Codex sent                 | The host's, attached only for ChatGPT    |
+| Apps, UI and local API       | Available                          | Out of reach                             |
+| Source in captures and stats | `local`                            | The [Client Key](#telling-clients-apart) |
+
+In the pipeline:
 
 - **Transformations** apply to it.
 - **[Model routes](route-sources.md)** serve it, and routed models appear in the client's model
-  list. Clients can therefore use routes the host pays for, but never see their keys: when a
-  route is unavailable, the client gets a general message and the cause goes to the host's log.
+  list. Clients can therefore spend the API keys configured on the host, but never see them: when
+  a route is unavailable, the client gets a general message and the cause goes to the host's log.
 - **Web search through the broker** can use the host's login, like a search from the host.
 - **Captures, stats and live requests** record it. Client prompts are stored on the host under
-  the same [retention](captures.md#retention) rules as its own. Neither the Client Key nor the
-  login is recorded.
+  the same rules as its own: see [what is stored](captures.md#what-is-stored) and for
+  [how long](captures.md#retention). Neither the Client Key nor the login is recorded.
 
-The first three can be [switched off](switches.md) for Shared Login, without changing what happens
-to Codex on the host. A transformation can also [apply to some keys only](switches.md#transformations-for-some-sources).
+### Turning parts off
+
+Three [switches](switches.md) on the **Connection** page control this for Shared Login, without
+changing what happens to Codex on the host. All are on by default:
+
+| To stop                                                            | Turn off      |
+| ------------------------------------------------------------------ | ------------- |
+| Storing client prompts and responses on the host                   | **Capture**   |
+| Running your transformations on client requests                    | **Transform** |
+| Clients using model routes, the host's API keys, and routed search | **Routes**    |
+
+With all three off, Shared Login only checks and relays requests. Token and request counts and live
+requests continue, because they hold no prompts. The switches cover every Client Key; there is no
+per-key switch. A transformation can also
+[apply to some keys only](switches.md#transformations-for-some-sources).
 
 Codex on the client needs nothing extra. The [Apps relay](apps-auth-relay.md), UI and local API
 stay out of reach.
