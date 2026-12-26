@@ -12,6 +12,11 @@ Request headers are never recorded.
 Each event names its source: this machine, or the [Shared Login](shared-login.md) Client Key it came
 through. Captures from before sources were recorded load as local.
 
+Capture can be [switched off](switches.md) for this machine or for Shared Login. The Captures page
+then says so.
+
+![The Captures page with Capture off for localhost](assets/switches/captures.png)
+
 New captures retain full payloads only through the first ordinary user message
 in a Probe. Later client and upstream events retain metadata—protocol fields,
 message roles and stable harness classifications, payload size, usage, and
@@ -22,7 +27,7 @@ captures from another directory, start the proxy with an explicit
 `--captures <dir>`.
 
 The Captures page uses a lightweight live index and fetches full content only
-when opened. Search by model, project, session, or source; filter by harness; pause live
+when opened. Search by model, project, session, or source; filter by source or harness; pause live
 updates; or step between captures. **Preview rules** applies the current
 transformation set on demand. The retained catalog keeps the newest three
 snapshots per source/model/project/harness combination, up to 50 overall; raw captures
@@ -42,7 +47,10 @@ kept in `stats.json` indefinitely, including a daily per-model token ledger
 (responses, input, cached, output, and reasoning tokens) served at
 `GET /__crabex/api/usage`. Tokens are counted per source, and route and transformation counters
 carry a count per source. **Reset counters** on the Model routes page clears
-route counters but keeps that ledger.
+route counters but keeps that ledger. The Usage page filters by source and splits each model's
+responses by it.
+
+![Usage per model, split by source](assets/switches/usage.png)
 
 ## Run a smoke Probe
 
