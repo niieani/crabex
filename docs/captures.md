@@ -6,8 +6,8 @@ changed them. Open the UI (`http://127.0.0.1:8765` by default) to browse them.
 
 ## What is stored
 
-Captures are append-only NDJSON files under `.crabex/captures` with mode `0600`.
-Request headers are never recorded.
+Captures are append-only NDJSON files under `.crabex/captures` with mode `0600`. The snapshot
+cache built from them, `.crabex/snapshot-cache.json`, has the same mode. Request headers are never recorded.
 
 This covers Codex on this machine and, by default, every [Shared Login](shared-login.md) client. If
 your sandboxed machines use Shared Login, **their prompts are stored on this host**. To stop that,

@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, readFile, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 
@@ -7,6 +7,17 @@ import { describe, expect, it } from "vite-plus/test";
 import { StatsStore } from "./stats-store.ts";
 
 describe("stats store", () => {
+  it("keeps the file owner-only and tightens one left by an older version", async () => {
+    const path = await temporaryPath();
+    await writeFile(path, "{}");
+    await chmod(path, 0o644);
+    const store = await StatsStore.open(path);
+    expect((await stat(path)).mode & 0o777).toBe(0o600);
+    await chmod(path, 0o644);
+    await store.flush();
+    expect((await stat(path)).mode & 0o777).toBe(0o600);
+  });
+
   it("aggregates hit, miss, and error executions by transformation", async () => {
     const store = await StatsStore.open(await temporaryPath());
     const first = new Date(1000).toISOString();

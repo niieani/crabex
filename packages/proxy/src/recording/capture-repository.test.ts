@@ -1,4 +1,4 @@
-import { appendFile, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { appendFile, chmod, mkdtemp, readFile, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 
@@ -235,6 +235,33 @@ describe("file capture repository", () => {
     expect((await restored.list()).map(({ model, source }) => [model, source])).toEqual([
       ["gpt-5.6-luna", { kind: "local" }],
     ]);
+  });
+
+  it("writes the disk cache for its owner only", async () => {
+    const captures = await mkdtemp(join(tmpdir(), "crabex-captures-"));
+    const path = join(await mkdtemp(join(tmpdir(), "crabex-cache-")), "snapshot-cache.json");
+    await writeFile(
+      join(captures, "capture.ndjson"),
+      `${JSON.stringify(event(1, "client_to_upstream", { type: "response.create", model: "test", input: [message("user", "hi")] }))}\n`,
+    );
+    const repository = new FileCaptureRepository(captures, {}, { path });
+    await repository.list();
+    await repository.flush();
+    expect((await stat(path)).mode & 0o777).toBe(0o600);
+  });
+
+  it("tightens cache files left by an older version on boot", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "crabex-cache-"));
+    const path = join(directory, "snapshot-cache.json");
+    const interrupted = join(directory, ".snapshots-abc-def.tmp");
+    const unrelated = join(directory, "notes.txt");
+    for (const file of [path, interrupted, unrelated]) {
+      await writeFile(file, JSON.stringify({ version: 1, snapshots: [] }));
+      await chmod(file, 0o644);
+    }
+    await new FileCaptureRepository(directory, {}, { path }).load();
+    const modes = [path, interrupted, unrelated].map(async (file) => (await stat(file)).mode);
+    expect((await Promise.all(modes)).map((mode) => mode & 0o777)).toEqual([0o600, 0o600, 0o644]);
   });
 
   it("matches each source's responses only to its own requests", async () => {

@@ -1,6 +1,7 @@
 # Upgrading
 
 - [1.3.0: Shared Login traffic is stored and routed](#130-shared-login-traffic-is-stored-and-routed)
+- [1.3.0: the snapshot cache is owner-only](#130-the-snapshot-cache-is-owner-only)
 - [From agent-context-trimmer](#from-agent-context-trimmer)
 
 ## 1.3.0: Shared Login traffic is stored and routed
@@ -35,6 +36,18 @@ To keep an existing transformation off client requests only, set its **Source** 
 
 Client Keys, the allowlist and client setup do not change. Clients still cannot reach your Apps, the UI
 or the local API.
+
+## 1.3.0: the snapshot cache is owner-only
+
+Up to 1.2.2, `snapshot-cache.json` and `stats.json` were created with your default permissions instead
+of owner-only ones. The snapshot cache holds prompts from recent captures. With a common umask such as
+`022`, other users on the host could read it if they could also open the folders above it. This affects
+a proxy you start yourself; the background service already ran with a umask that prevents it.
+
+The first time you start 1.3.0, it sets these files to mode `0600`, including temporary files left by an
+interrupted save of the snapshot cache. It only does this in the data directory it runs with. For other
+copies, such as a `.crabex/` directory you no longer use, delete them or run
+`chmod 600 .crabex/snapshot-cache.json .crabex/stats.json`.
 
 ## From agent-context-trimmer
 
