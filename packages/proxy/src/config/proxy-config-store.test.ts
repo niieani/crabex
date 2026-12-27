@@ -25,6 +25,7 @@ describe("proxy config", () => {
         enabled: false,
         listen: "127.0.0.1:8766",
         refresh: true,
+        approved_apps: [],
         ...SWITCHES_ON,
       },
     });
@@ -48,6 +49,7 @@ describe("proxy config", () => {
         enabled: false,
         listen: "127.0.0.1:8766",
         refresh: true,
+        approved_apps: [],
         ...SWITCHES_ON,
       },
     });
@@ -74,6 +76,7 @@ describe("proxy config", () => {
         enabled: false,
         listen: "127.0.0.1:8766",
         refresh: true,
+        approved_apps: [],
         ...SWITCHES_ON,
       },
     });
@@ -124,8 +127,33 @@ describe("proxy config", () => {
     ).toThrow("routed_agents");
   });
 
+  it("approves ChatGPT Apps only as listed, and rejects unclear entries", async () => {
+    const parse = (approved_apps: unknown) =>
+      parseProxyConfig({ version: 1, shared_login: { approved_apps } }).shared_login.approved_apps;
+    const listed = [{ id: "connector_a" }, { id: "connector_b", tools: ["b.read"] }];
+    expect(parse(listed)).toEqual(listed);
+    for (const [invalid, message] of [
+      ["connector_a", /must be an array/],
+      [["connector_a"], /must be an object/],
+      [[{ id: "*" }], /connector id/],
+      [[{ id: "connector_a" }, { id: "connector_a" }], /twice/],
+      [[{ id: "connector_a", tools: [] }], /at least one tool/],
+      [[{ id: "connector_a", tool: ["a.read"] }], /unknown field "tool"/],
+    ] as const)
+      expect(() => parse(invalid)).toThrow(message);
+
+    const path = join(await mkdtemp(join(tmpdir(), "act-proxy-config-")), "config.json");
+    const store = await openProxyConfigStore(path);
+    const { shared_login } = store.get();
+    await store.replace({ version: 1, shared_login: { ...shared_login, approved_apps: listed } });
+    store.get().shared_login.approved_apps.push({ id: "connector_c" });
+    expect(store.get().shared_login.approved_apps).toEqual(listed);
+    expect((await openProxyConfigStore(path)).get().shared_login.approved_apps).toEqual(listed);
+  });
+
   it("keeps Shared Login off and on loopback unless opted into, and validates it", () => {
     expect(parseProxyConfig({ version: 1 }).shared_login).toEqual({
+      approved_apps: [],
       enabled: false,
       listen: "127.0.0.1:8766",
       refresh: true,
@@ -134,9 +162,21 @@ describe("proxy config", () => {
     expect(
       parseProxyConfig({ version: 1, shared_login: { enabled: true, listen: "0.0.0.0:9000" } })
         .shared_login,
-    ).toEqual({ enabled: true, listen: "0.0.0.0:9000", refresh: true, ...SWITCHES_ON });
+    ).toEqual({
+      approved_apps: [],
+      enabled: true,
+      listen: "0.0.0.0:9000",
+      refresh: true,
+      ...SWITCHES_ON,
+    });
     expect(parseProxyConfig({ version: 1, shared_login: { refresh: false } }).shared_login).toEqual(
-      { enabled: false, listen: "127.0.0.1:8766", refresh: false, ...SWITCHES_ON },
+      {
+        approved_apps: [],
+        enabled: false,
+        listen: "127.0.0.1:8766",
+        refresh: false,
+        ...SWITCHES_ON,
+      },
     );
     expect(() => parseProxyConfig({ version: 1, shared_login: { refresh: 1 } })).toThrow(
       /shared_login.refresh/,

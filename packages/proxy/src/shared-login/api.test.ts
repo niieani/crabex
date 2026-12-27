@@ -95,6 +95,17 @@ describe("Shared Login API", () => {
     expect((await handle(write("PUT", { listen: "nope" })))?.status).toBe(400);
   });
 
+  it("saves approved Apps and rejects a malformed list", async () => {
+    const handle = await api();
+    const approved_apps = [{ id: "connector_a", tools: ["a.read"] }];
+    expect(await (await handle(new Request(BASE)))?.json()).toMatchObject({ approved_apps: [] });
+    expect(await (await handle(write("PUT", { approved_apps })))?.json()).toMatchObject({
+      approved_apps,
+    });
+    expect((await handle(write("PUT", { approved_apps: ["connector_a"] })))?.status).toBe(400);
+    expect(await (await handle(new Request(BASE)))?.json()).toMatchObject({ approved_apps });
+  });
+
   it("refuses writes a browser page could send", async () => {
     const handle = await api();
     const simple = new Request(`${BASE}/keys`, {

@@ -1,3 +1,4 @@
+import { parseApprovedApps } from "../config/approved-apps.ts";
 import { parseSwitches } from "../config/entrance-switches.ts";
 import type { SharedLoginService } from "./service.ts";
 
@@ -43,7 +44,7 @@ export function createSharedLoginApi(service: SharedLoginService) {
           const update: unknown = await request.json();
           if (typeof update !== "object" || update === null || Array.isArray(update))
             throw new Error("expected an object with Shared Login settings");
-          const { enabled, listen, refresh } = update as Record<string, unknown>;
+          const { enabled, listen, refresh, approved_apps } = update as Record<string, unknown>;
           if (enabled !== undefined && typeof enabled !== "boolean")
             throw new Error("enabled must be boolean");
           if (refresh !== undefined && typeof refresh !== "boolean")
@@ -54,6 +55,10 @@ export function createSharedLoginApi(service: SharedLoginService) {
             enabled,
             listen,
             refresh,
+            approved_apps:
+              approved_apps === undefined
+                ? undefined
+                : parseApprovedApps(approved_apps, "approved_apps"),
             ...parseSwitches(update as Record<string, unknown>, ""),
           });
         } else if (request.method !== "GET") {

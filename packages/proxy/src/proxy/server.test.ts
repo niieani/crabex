@@ -2034,6 +2034,7 @@ describe("model routing and config bundle override", () => {
               enabled: false,
               listen: "127.0.0.1:8766",
               refresh: true,
+              approved_apps: [],
               ...SWITCHES_ON,
             },
             search_broker: {
@@ -4795,6 +4796,7 @@ function routedAgentsConfig(): Pick<ProxyConfigStore, "get" | "subscribe"> {
         enabled: false,
         listen: "127.0.0.1:8766",
         refresh: true,
+        approved_apps: [],
         ...SWITCHES_ON,
       },
       search_broker: {
