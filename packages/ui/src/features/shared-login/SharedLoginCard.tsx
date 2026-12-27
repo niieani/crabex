@@ -3,7 +3,12 @@ import { useEffect, useState } from "react";
 
 import { EntranceSwitchList } from "../sources/EntranceSwitches.tsx";
 import { getSharedLogin, issueClientKey, putSharedLogin, revokeClientKey } from "../../lib/api.ts";
-import type { ClientKeySummary, IssuedClientKey, SharedLoginState } from "../../lib/types.ts";
+import type {
+  ApprovedApp,
+  ClientKeySummary,
+  IssuedClientKey,
+  SharedLoginState,
+} from "../../lib/types.ts";
 
 const QUERY_KEY = ["shared-login"];
 const LOOPBACK = "127.0.0.1";
@@ -72,8 +77,8 @@ export function SharedLoginCard() {
           </div>
           <p className="mt-3 text-xs leading-5 text-muted">
             Lets other Codex instances use this machine's ChatGPT login through issued keys, so they
-            hold no ChatGPT credential and cannot reach your Apps. It runs on its own listener,
-            which serves model traffic only and never this page.
+            hold no ChatGPT credential and reach only the Apps you approve. It runs on its own
+            listener, which never serves this page.
           </p>
           {state.enabledOverride !== undefined ? (
             <p className="mt-2 text-xs text-muted">
@@ -96,6 +101,11 @@ export function SharedLoginCard() {
               onChange={(update) => save.mutate(update)}
             />
           </div>
+          <ApprovedApps
+            apps={state.approved_apps}
+            pending={save.isPending}
+            onChange={(approved_apps) => save.mutate({ approved_apps })}
+          />
           <ListenSettings
             state={state}
             pending={save.isPending}
@@ -173,6 +183,72 @@ function Renewal({
           Last renewed {new Date(lastRenewedAt).toLocaleString()}
         </p>
       ) : null}
+    </div>
+  );
+}
+
+function ApprovedApps({
+  apps,
+  pending,
+  onChange,
+}: {
+  apps: ApprovedApp[];
+  pending: boolean;
+  onChange: (apps: ApprovedApp[]) => void;
+}) {
+  const [id, setId] = useState("");
+  // Emptied once the host has saved the App, so a rejected id stays to be corrected.
+  useEffect(() => setId(""), [apps.length]);
+  return (
+    <div className="mt-4 border-t border-line pt-4">
+      <h3 className="text-xs font-semibold">Approved Apps</h3>
+      <p className="mt-2 text-xs leading-5 text-muted">
+        ChatGPT Apps that every client may use as you: with your data in that App and your usage
+        limits. All others stay hidden and are refused. For OpenAI's Sound, add{" "}
+        <code className="font-mono">connector_openai_audiogen</code>.
+      </p>
+      <ul className="mt-3 flex flex-col gap-2">
+        {apps.map((app) => (
+          <li key={app.id} className="flex items-center justify-between gap-3 text-xs">
+            <span>
+              <span className="font-mono">{app.id}</span>
+              <span className="ml-2 text-muted">{app.tools?.join(", ") ?? "all tools"}</span>
+            </span>
+            <button
+              type="button"
+              aria-label={`Remove ${app.id}`}
+              disabled={pending}
+              onClick={() => onChange(apps.filter((other) => other !== app))}
+              className="rounded border border-line px-2 py-1 disabled:opacity-50"
+            >
+              Remove
+            </button>
+          </li>
+        ))}
+      </ul>
+      <form
+        className="mt-3 flex flex-wrap items-end gap-3 text-xs"
+        onSubmit={(event) => {
+          event.preventDefault();
+          onChange([...apps, { id: id.trim() }]);
+        }}
+      >
+        <label className="flex flex-col gap-1">
+          Connector id
+          <input
+            value={id}
+            onChange={(event) => setId(event.target.value)}
+            className="input w-72 font-mono text-xs"
+          />
+        </label>
+        <button
+          type="submit"
+          disabled={pending || id.trim() === ""}
+          className="rounded border border-line px-3 py-1 font-semibold disabled:opacity-50"
+        >
+          Approve App
+        </button>
+      </form>
     </div>
   );
 }
@@ -349,6 +425,18 @@ command = "sh"
 args = ["-c", "cat ${CLIENT_KEY_FILE}"]`;
 }
 
+/**
+ * Everything Apps need, set by one script: without it Codex has no token at all, so a missing
+ * setting cannot send the Client Key to OpenAI's own servers.
+ */
+function appsLauncher(origin: string): string {
+  return `#!/bin/sh
+key=$(cat ${CLIENT_KEY_FILE}) || exit 1
+export CODEX_AUTHAPI_BASE_URL="${origin}/authapi"
+export CODEX_ACCESS_TOKEN="at-$key" CODEX_CONNECTORS_TOKEN="$key"
+exec codex -c 'chatgpt_base_url="${origin}/backend-api"' "$@"`;
+}
+
 function ClientSetup({
   state,
   issued,
@@ -360,7 +448,7 @@ function ClientSetup({
 }) {
   const { host, port } = splitListen(state.listen);
   const visibleHost = scopeOf(host) === "all" ? "<this-host>" : formatHost(host);
-  const scheme = state.tls ? "https" : "http";
+  const origin = `${state.tls ? "https" : "http"}://${visibleHost}:${port}`;
   return (
     <div className="mt-3 rounded border border-line bg-canvas p-3 text-xs">
       <p className="font-semibold">Save this key now. It will not be shown again.</p>
@@ -371,8 +459,17 @@ function ClientSetup({
         </pre>
         <p className="mt-2 text-muted">Then add to ~/.codex/config.toml:</p>
         <pre className="mt-1 overflow-x-auto font-mono text-[11px]">
-          {clientConfig(`${scheme}://${visibleHost}:${port}/v1`)}
+          {clientConfig(`${origin}/v1`)}
         </pre>
+        {state.approved_apps.length === 0 ? null : (
+          <>
+            <p className="mt-2 text-muted">
+              To use the approved Apps, save this as an executable script such as
+              ~/.local/bin/codex-apps, and run it instead of codex:
+            </p>
+            <pre className="mt-1 overflow-x-auto font-mono text-[11px]">{appsLauncher(origin)}</pre>
+          </>
+        )}
       </div>
       <button
         type="button"

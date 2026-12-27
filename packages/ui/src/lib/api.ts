@@ -62,7 +62,9 @@ export async function getSharedLogin(): Promise<SharedLoginState> {
 }
 
 export async function putSharedLogin(
-  update: { enabled?: boolean; listen?: string; refresh?: boolean } & Partial<EntranceSwitches>,
+  update: Partial<
+    Pick<SharedLoginState, "enabled" | "listen" | "refresh" | "approved_apps"> & EntranceSwitches
+  >,
 ): Promise<SharedLoginState> {
   const response = await request(`${API}/shared-login`, {
     method: "PUT",
