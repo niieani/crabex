@@ -102,7 +102,7 @@ function sharedLogin() {
     afterRead: undefined as (() => void) | undefined,
     /** Resolves pending renewals; unset renewals finish at once. */
     gate: undefined as Promise<void> | undefined,
-    /** Another Codex using the same home renews it, as loginbox's own Codex once did. */
+    /** Another Codex using the same home renews it, as the host's own Codex can. */
     renewElsewhere: () => {
       generation += 1;
     },

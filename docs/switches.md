@@ -2,7 +2,8 @@
 
 Crabex has two entrances: **localhost**, for Codex on the same machine, and
 [Shared Login](shared-login.md), for Codex on other machines. Each has three switches on the
-**Connection** page. All are on by default, and changes apply at once, also to open WebSockets.
+**Connection** page. Requests from both go through the same pipeline, so a switch means the same for
+each. All are on by default, and changes apply at once, also to open WebSockets.
 A request already in progress finishes under the old setting.
 
 | Switch    | When it is off for an entrance                                                                                                                      |
@@ -20,7 +21,9 @@ With all three off, Crabex relays requests as they came. Two things still change
 - Encrypted reasoning that a model route produced is still removed from a conversation that moves to
   ChatGPT, which could not read it.
 
-For Shared Login, the checks on what a key can reach always apply.
+For Shared Login, the checks on what a key can reach always apply. While its switches are on, the
+host stores client prompts (Capture), and clients can spend the API keys configured on the host
+through model routes, without seeing them (Routes).
 
 ![The Captures page for a Client Key without captures](assets/switches/capture-off.png)
 
@@ -58,6 +61,20 @@ any of:
 | `client-key:<name>` | The Client Key with that name only |
 
 ![Choosing the sources of a transformation](assets/switches/transformation-source.png)
+
+For example, with this scope a transformation runs only for Shared Login clients, such as your
+sandboxed machines:
+
+```json
+"scope": { "sources": ["shared-login"] }
+```
+
+A source is combined with the rest of the scope, such as the model or project: all of them must
+match. Turning **Transform** off for an entrance stops every transformation there, whatever its
+target.
+
+Transformations change messages and tools only in requests sent over WebSocket, which Codex normally
+uses. For requests over HTTP, they only change the model list.
 
 Previews and match counts follow the target. A key is matched by name, so a key you revoke and issue
 again under the same name keeps its transformations. A target whose key is revoked stays in the list
