@@ -3616,7 +3616,7 @@ describe("model routing and config bundle override", () => {
     }
   });
 
-  it("injects discovered tools into Anthropic replay and restores namespaced calls", async () => {
+  it("translates Responses Lite tool declarations and restores discovered calls on Anthropic replay", async () => {
     process.env.ACT_TEST_ROUTE_KEY = "local-api-key";
     try {
       const seen: Record<string, unknown>[] = [];
@@ -3683,8 +3683,7 @@ describe("model routing and config bundle override", () => {
         body: JSON.stringify({
           model: "kimi-k3",
           stream: true,
-          input: [message("user", "Find a tool")],
-          tools: [search],
+          input: [{ type: "additional_tools", tools: [search] }, message("user", "Find a tool")],
         }),
       });
       expect(first.status).toBe(200);
@@ -3706,6 +3705,8 @@ describe("model routing and config bundle override", () => {
           model: "kimi-k3",
           stream: true,
           input: [
+            { type: "additional_tools", tools: [] },
+            { type: "reasoning", encrypted_content: "gAAAA-native" },
             message("user", "Find a tool"),
             firstDone,
             {

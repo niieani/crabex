@@ -1,6 +1,6 @@
 import type { ModelRoute } from "../routing/model-routes.ts";
 import { authorizationFor, responseTargetUrl } from "../routing/model-routes.ts";
-import { applyRouteToolPolicy } from "../routing/tool-policy.ts";
+import { applyRouteToolPolicy, ToolPolicyError } from "../routing/tool-policy.ts";
 import { preparePlaintextAgentMessages } from "./multi-agent-handoff.ts";
 import { sanitizeMixedProviderHistory } from "./mixed-provider-history.ts";
 import { NativeRoutedAgentsBridge, type RoutedAgentRegistry } from "./native-routed-agents.ts";
@@ -84,7 +84,11 @@ export function prepareRoutedRequest(context: RoutedRequestContext): RoutedReque
   const { route, payload } = context;
   let policy: ReturnType<typeof applyRouteToolPolicy>;
   try {
-    policy = applyRouteToolPolicy(route, payload);
+    const normalized =
+      route.api === "anthropic-messages" || route.api === "gemini"
+        ? normalizeResponsesTools(payload)
+        : payload;
+    policy = applyRouteToolPolicy(route, normalized);
   } catch (error) {
     return { kind: "failed", phase: "policy", error, omittedTypes: [] };
   }
@@ -213,4 +217,23 @@ export function prepareRoutedRequest(context: RoutedRequestContext): RoutedReque
   } catch (error) {
     return { kind: "failed", phase: "translation", error, ...preflight };
   }
+}
+
+function isAdditionalTools(item: unknown): item is Payload {
+  return (
+    typeof item === "object" && item !== null && "type" in item && item.type === "additional_tools"
+  );
+}
+
+function normalizeResponsesTools(payload: Payload): Payload {
+  if (!Array.isArray(payload.input)) return payload;
+  const declaration = payload.input.findLast(isAdditionalTools);
+  if (declaration === undefined) return payload;
+  // Responses Lite puts the turn's tool list in the transcript. A later list
+  // replaces an earlier one, and an explicit top-level list is authoritative.
+  const tools = payload.tools === undefined ? declaration.tools : payload.tools;
+  if (!Array.isArray(tools)) {
+    throw new ToolPolicyError("Responses additional_tools requires a tools array");
+  }
+  return { ...payload, input: payload.input.filter((item) => !isAdditionalTools(item)), tools };
 }
