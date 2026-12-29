@@ -489,10 +489,17 @@ export interface IssuedClientKey extends ClientKeySummary {
   secret: string;
 }
 
+/** A ChatGPT App that Shared Login clients may use; all its tools unless `tools` lists some. */
+export interface ApprovedApp {
+  id: string;
+  tools?: string[];
+}
+
 export interface SharedLoginState extends EntranceSwitches {
   enabled: boolean;
   listen: string;
   refresh: boolean;
+  approved_apps: ApprovedApp[];
   renewal: {
     lastRenewedAt?: string;
     lastFailedAt?: string;

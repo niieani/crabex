@@ -21,6 +21,7 @@ const off: SharedLoginState = {
   routes: true,
   listen: "127.0.0.1:8766",
   refresh: true,
+  approved_apps: [],
   renewal: {},
   running: false,
   tls: false,
@@ -152,9 +153,52 @@ describe("SharedLoginCard", () => {
     expect(setup.textContent).toContain('base_url = "http://192.0.2.10:8766/v1"');
     expect(setup.textContent).toContain('model_catalog_url = "http://192.0.2.10:8766/v1/models"');
     expect(setup.textContent).toContain('"x-openai-actor-authorization"');
+    expect(setup.textContent).not.toContain("CODEX_ACCESS_TOKEN");
 
     fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
     expect(screen.queryByText(/crabex_secret/)).toBeNull();
+  });
+
+  it("approves and removes Apps by connector id", async () => {
+    vi.mocked(getSharedLogin).mockResolvedValue({
+      ...off,
+      approved_apps: [{ id: "connector_a", tools: ["a.read"] }],
+    });
+    renderCard();
+    fireEvent.change(await screen.findByLabelText("Connector id"), {
+      target: { value: " connector_b " },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Approve App" }));
+    await waitFor(() =>
+      expect(vi.mocked(putSharedLogin).mock.calls[0]?.[0]).toEqual({
+        approved_apps: [{ id: "connector_a", tools: ["a.read"] }, { id: "connector_b" }],
+      }),
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Remove connector_a" }));
+    await waitFor(() =>
+      expect(vi.mocked(putSharedLogin).mock.calls[1]?.[0]).toEqual({
+        approved_apps: [{ id: "connector_b" }],
+      }),
+    );
+  });
+
+  it("adds the Apps launcher to client setup only once an App is approved", async () => {
+    vi.mocked(issueClientKey).mockResolvedValue({
+      id: "1",
+      name: "laptop",
+      createdAt: "2030-01-01T00:00:00Z",
+      secret: "crabex_secret",
+    });
+    vi.mocked(getSharedLogin).mockResolvedValue({
+      ...off,
+      approved_apps: [{ id: "connector_a" }],
+    });
+    renderCard();
+    fireEvent.change(await screen.findByLabelText("Key name"), { target: { value: "laptop" } });
+    fireEvent.click(screen.getByRole("button", { name: "Generate key" }));
+    const setup = await screen.findByTestId("client-setup");
+    expect(setup.textContent).toContain('CODEX_AUTHAPI_BASE_URL="http://127.0.0.1:8766/authapi"');
+    expect(setup.textContent).toContain('chatgpt_base_url="http://127.0.0.1:8766/backend-api"');
   });
 
   it("uses a placeholder host when listening on all interfaces", async () => {

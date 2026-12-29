@@ -4,9 +4,11 @@ import {
   type NativeLogin,
 } from "../proxy/native-login.ts";
 import type { RequestPipeline, SocketData } from "../proxy/request-pipeline.ts";
+import type { ApprovedApp } from "../config/approved-apps.ts";
+import { createApprovedAppsGate } from "./approved-apps.ts";
 import type { ClientKeyStore } from "./client-keys.ts";
 import type { LoginSource } from "./login.ts";
-import { inspectFrame, inspectRequestBody, upstreamTarget } from "./policy.ts";
+import { inspectFrame, inspectRequestBody, parseJsonObject, upstreamTarget } from "./policy.ts";
 
 const MAX_BODY_BYTES = 64 * 1024 * 1024;
 const CLOSE_HANDSHAKE_MS = 1000;
@@ -52,6 +54,8 @@ export interface SharedLoginListenerOptions {
   keys: ClientKeyStore;
   login: LoginSource;
   tls?: { cert: string; key: string };
+  /** ChatGPT Apps that clients may use, read for every request; none when omitted. */
+  approvedApps?: () => readonly ApprovedApp[];
   /**
    * Called when the upstream refuses the login itself; resolves true once a different login is
    * on disk, so the refused request can be sent again. With `renew: false` it only records the
@@ -77,6 +81,7 @@ export async function startSharedLoginListener(
 ): Promise<SharedLoginListener> {
   const { keys, login, log, pipeline } = options;
   const onRejected = options.onRejected ?? (async () => false);
+  const apps = createApprovedAppsGate(options.approvedApps ?? (() => []));
   const clients = new Set<Client>();
   const stopRevocations = keys.onRevoke((id) => {
     for (const client of clients) if (clientKey(client).id === id) refuseRevoked(client);
@@ -128,7 +133,55 @@ export async function startSharedLoginListener(
       return clientError(status, code, message);
     };
 
+    const context = {
+      source: { kind: "client-key" as const, id: key.id, name: key.name },
+      nativeLogin,
+      onLoginRefused: loginRefusalHandler(label),
+      logFailure: (cause: string) => log(`failed ${label}: ${cause}`),
+    };
+
     const webSocket = request.headers.get("upgrade")?.toLowerCase() === "websocket";
+    if (!webSocket) {
+      // Streams can pause for long stretches; do not let Bun's idle timer cut them.
+      serving.timeout(request, 0);
+      const answer = await apps.handle(
+        {
+          method: request.method,
+          path: url.pathname,
+          search: url.searchParams,
+          headers: request.headers,
+          keyId: key.id,
+          body: async () =>
+            request.headers.has("content-encoding")
+              ? undefined
+              : parseJsonObject(await request.arrayBuffer()),
+        },
+        async ({ method, path, headers, body }) => {
+          headers.set("accept-encoding", "identity");
+          const upstream = new Request(new URL(path, url.origin).href, {
+            method,
+            headers,
+            ...(body === undefined ? {} : { body }),
+            signal: request.signal,
+          });
+          const response = await pipeline.handle(upstream, () => false, context);
+          if (response === undefined) throw new Error("Apps request became a WebSocket");
+          return response;
+        },
+      );
+      if (answer !== undefined) {
+        log(
+          answer.refused === undefined
+            ? `${label} ${answer.response.status}`
+            : `refused ${label}: ${answer.refused}`,
+        );
+        return new Response(answer.response.body, {
+          status: answer.response.status,
+          headers: clientHeaders(answer.response.headers),
+        });
+      }
+    }
+
     const path = upstreamTarget(request.method, url.pathname, url.searchParams, webSocket);
     if (path === undefined)
       return refuse(403, "path_not_allowed", "Path not available through Shared Login");
@@ -143,8 +196,6 @@ export async function startSharedLoginListener(
       body = verdict.forward;
     }
 
-    // Streams can pause for long stretches; do not let Bun's idle timer cut them.
-    if (!webSocket) serving.timeout(request, 0);
     const response = await pipeline.handle(
       new Request(target.href, {
         method: request.method,
@@ -153,12 +204,7 @@ export async function startSharedLoginListener(
         signal: request.signal,
       }),
       (data) => serving.upgrade(request, { data }),
-      {
-        source: { kind: "client-key", id: key.id, name: key.name },
-        nativeLogin,
-        onLoginRefused: loginRefusalHandler(label),
-        logFailure: (cause) => log(`failed ${label}: ${cause}`),
-      },
+      context,
     );
     if (response === undefined) return undefined;
     if (response.status >= 300 && response.status < 400) {
@@ -240,9 +286,9 @@ export async function startSharedLoginListener(
   };
 }
 
+/** Codex only takes a login token that starts with `at-`, so a Client Key may carry that prefix. */
 function bearerToken(request: Request): string {
-  const value = request.headers.get("authorization") ?? "";
-  return value.startsWith("Bearer ") ? value.slice("Bearer ".length) : "";
+  return /^Bearer (?:at-)?(.*)$/.exec(request.headers.get("authorization") ?? "")?.[1] ?? "";
 }
 
 /** The Client Key, cookies and any login the client sent stay behind here. */

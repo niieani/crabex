@@ -2,7 +2,10 @@ const UPSTREAM_BASE = "/backend-api/codex";
 const CLIENT_BASE = "/v1";
 const MAX_TOOL_DEPTH = 8;
 
-/** The whole backend surface a Client Key can reach, with the query parameters each may carry. */
+/**
+ * The whole backend surface a Client Key can reach besides approved Apps (approved-apps.ts), with the
+ * query parameters each may carry.
+ */
 const HTTP_ROUTES: ReadonlyMap<string, readonly string[]> = new Map([
   ["POST /responses", []],
   ["POST /alpha/search", []],
@@ -113,12 +116,8 @@ export function inspectRequestBody(
   bytes: ArrayBuffer | Uint8Array,
   upstreamPath: string,
 ): PayloadVerdict {
-  let text: string;
-  try {
-    text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-  } catch {
-    return { refused: "payload must be valid UTF-8" };
-  }
+  const text = decodeUtf8(bytes);
+  if (text === undefined) return { refused: "payload must be valid UTF-8" };
   const route = upstreamPath.slice(UPSTREAM_BASE.length);
   if (route === "/images/generations" || route === "/images/edits")
     return inspectImageRequest(text, route === "/images/edits");
@@ -151,6 +150,22 @@ function inspectImageRequest(text: string, edit: boolean): PayloadVerdict {
     }
   }
   return { forward: JSON.stringify(payload) };
+}
+
+function decodeUtf8(bytes: ArrayBuffer | Uint8Array): string | undefined {
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    return undefined;
+  }
+}
+
+/** Undefined unless the bytes are a JSON object in valid UTF-8. */
+export function parseJsonObject(
+  bytes: ArrayBuffer | Uint8Array,
+): Record<string, unknown> | undefined {
+  const text = decodeUtf8(bytes);
+  return text === undefined ? undefined : parseObject(text);
 }
 
 function parseObject(text: string): Record<string, unknown> | undefined {

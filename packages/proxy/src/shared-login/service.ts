@@ -1,3 +1,4 @@
+import type { ApprovedApp } from "../config/approved-apps.ts";
 import type { EntranceSwitches } from "../config/entrance-switches.ts";
 import { parseListen } from "../config/listen-address.ts";
 import type { ProxyConfigStore } from "../config/proxy-config-store.ts";
@@ -12,6 +13,8 @@ export interface SharedLoginStatus extends EntranceSwitches {
   listen: string;
   /** Whether Codex renews the login near expiry, or once upstream refuses it, while Shared Login is on. */
   refresh: boolean;
+  /** ChatGPT Apps that clients may use. */
+  approved_apps: ApprovedApp[];
   renewal: RefresherState;
   /** Set when the command line fixes the value; the UI cannot edit it until restart. */
   enabledOverride?: boolean;
@@ -30,7 +33,12 @@ export interface SharedLoginService {
   status(): SharedLoginStatus;
   /** Validates and saves settings, then applies them to the listener. */
   update(
-    settings: { enabled?: boolean; listen?: string; refresh?: boolean } & Partial<EntranceSwitches>,
+    settings: {
+      enabled?: boolean;
+      listen?: string;
+      refresh?: boolean;
+      approved_apps?: ApprovedApp[];
+    } & Partial<EntranceSwitches>,
   ): Promise<void>;
   close(): Promise<void>;
 }
@@ -107,6 +115,7 @@ export async function startSharedLoginService(
         keys,
         login,
         tls: options.tls,
+        approvedApps: () => config.get().shared_login.approved_apps,
         onRejected: (report) =>
           refresher.rejected({ ...report, renew: report.renew !== false && desired().refresh }),
         log,
@@ -136,7 +145,7 @@ export async function startSharedLoginService(
     login,
     status() {
       const { enabled, listen, refresh } = desired();
-      const { capture, transform, routes } = config.get().shared_login;
+      const { capture, transform, routes, approved_apps } = config.get().shared_login;
       return {
         enabled,
         listen,
@@ -144,6 +153,7 @@ export async function startSharedLoginService(
         capture,
         transform,
         routes,
+        approved_apps,
         renewal: refresher.state(),
         enabledOverride: options.enabledOverride,
         listenOverride: options.listenOverride,

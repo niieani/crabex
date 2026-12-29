@@ -2,8 +2,8 @@
 
 Shared Login lets other Codex instances use the ChatGPT login of one Crabex host. Each instance
 gets a **Client Key**, which works as its API key. Those machines hold no ChatGPT credential, so
-an agent running there cannot read the login, reach your ChatGPT Apps and connectors, or use the
-rest of the ChatGPT backend.
+an agent running there cannot read the login or use the rest of the ChatGPT backend. It reaches none
+of your ChatGPT Apps and connectors, except any you [approve](approved-apps.md).
 
 For example, use it for personal sandboxing: your own sandboxed machines, such as VMs or containers,
 use Codex without holding your ChatGPT login.
@@ -95,8 +95,8 @@ args = ["-c", "cat ~/.config/crabex/client-key"]
 
 The UI shows both, filled in, when it issues a key.
 
-The client has no ChatGPT login, so Codex offers it no Apps or connectors (`app/list` is empty).
-It still gets Codex's own tools, web search and image generation:
+The client has no ChatGPT login, so Codex offers it no Apps or connectors. To let clients use some,
+see [Approved Apps](approved-apps.md). It still gets Codex's own tools, web search and image generation:
 
 - `model_catalog_url` makes Codex load the model list through Shared Login, as the built-in
   provider does.
@@ -115,7 +115,8 @@ It still gets Codex's own tools, web search and image generation:
 | `POST /v1/images/generations` (image tool)         | `/backend-api/codex/images/generations` |
 | `POST /v1/images/edits` (image tool)               | `/backend-api/codex/images/edits`       |
 
-Everything else gets 403. Crabex also checks each request body and WebSocket frame:
+[Approved Apps](approved-apps.md#what-clients-can-reach) add a few more, which are filtered. Everything
+else gets 403. Crabex also checks each request body and WebSocket frame:
 
 - Request fields, tool types and tool fields must be ones Codex sends. Tool types are `function`,
   `namespace`, `tool_search`, `web_search` and `custom`. Hosted MCP and connector tools are
@@ -140,7 +141,8 @@ the login differ:
 | Who can send requests        | Anything that reaches the listener | Holders of a Client Key                  |
 | What is accepted             | Every request                      | The [allowlist](#what-a-key-can-reach)   |
 | Login for ChatGPT            | The one Codex sent                 | The host's, attached only for ChatGPT    |
-| Apps, UI and local API       | Available                          | Out of reach                             |
+| ChatGPT Apps                 | Available                          | Only [approved](approved-apps.md) ones   |
+| UI and local API             | Available                          | Out of reach                             |
 | Source in captures and stats | `local`                            | The [Client Key](#telling-clients-apart) |
 
 In the pipeline:
@@ -197,7 +199,7 @@ key, starts fresh. All clients share one ChatGPT account, so a client can only c
 | `--codex-bin <path>`                  | Codex that renews the login (default `codex` on PATH; `service install` pins the one it finds) |
 
 Settings saved from the UI live in the proxy config as
-`"shared_login": { "enabled": false, "listen": "127.0.0.1:8766", "refresh": true, "capture": true, "transform": true, "routes": true }`.
+`"shared_login": { "enabled": false, "listen": "127.0.0.1:8766", "refresh": true, "capture": true, "transform": true, "routes": true, "approved_apps": [] }`.
 
 ## Limitations
 

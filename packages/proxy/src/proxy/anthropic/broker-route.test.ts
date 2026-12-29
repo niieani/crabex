@@ -58,6 +58,7 @@ describe("broker route validation on both client transports", () => {
             enabled: false,
             listen: "127.0.0.1:8766",
             refresh: true,
+            approved_apps: [],
             ...SWITCHES_ON,
           },
           search_broker: {
@@ -135,6 +136,7 @@ describe("broker route validation on both client transports", () => {
             enabled: false,
             listen: "127.0.0.1:8766",
             refresh: true,
+            approved_apps: [],
             ...SWITCHES_ON,
           },
           search_broker: {

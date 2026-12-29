@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 
+import { parseApprovedApps, type ApprovedApp } from "./approved-apps.ts";
 import { parseSwitches, SWITCHES_ON, type EntranceSwitches } from "./entrance-switches.ts";
 import { parseListen } from "./listen-address.ts";
 
@@ -67,7 +68,13 @@ export interface ProxyConfig {
    * Lends this instance's ChatGPT login to other Codex instances. Off unless opted into.
    * `refresh` has Codex renew the login when it nears expiry while Shared Login is on.
    */
-  shared_login: { enabled: boolean; listen: string; refresh: boolean } & EntranceSwitches;
+  shared_login: {
+    enabled: boolean;
+    listen: string;
+    refresh: boolean;
+    /** ChatGPT Apps that clients may use; none unless listed. */
+    approved_apps: ApprovedApp[];
+  } & EntranceSwitches;
   /** External commands that supply model routes; only editable in the config file. */
   route_sources?: RouteSourceConfig[];
   /** Upstream model catalog refresh settings; only editable in the config file. */
@@ -78,6 +85,7 @@ const DEFAULT_SHARED_LOGIN: ProxyConfig["shared_login"] = {
   enabled: false,
   listen: "127.0.0.1:8766",
   refresh: true,
+  approved_apps: [],
   ...SWITCHES_ON,
 };
 
@@ -298,10 +306,10 @@ function parseLocalhost(value: unknown): EntranceSwitches {
 }
 
 function parseSharedLogin(value: unknown): ProxyConfig["shared_login"] {
-  if (value === undefined) return { ...DEFAULT_SHARED_LOGIN };
+  if (value === undefined) return { ...DEFAULT_SHARED_LOGIN, approved_apps: [] };
   if (typeof value !== "object" || value === null || Array.isArray(value))
     throw new Error("invalid proxy config: shared_login must be an object");
-  const { enabled, listen, refresh } = value as Record<string, unknown>;
+  const { enabled, listen, refresh, approved_apps } = value as Record<string, unknown>;
   if (enabled !== undefined && typeof enabled !== "boolean")
     throw new Error("invalid proxy config: shared_login.enabled must be boolean");
   if (refresh !== undefined && typeof refresh !== "boolean")
@@ -313,6 +321,10 @@ function parseSharedLogin(value: unknown): ProxyConfig["shared_login"] {
     enabled: enabled ?? DEFAULT_SHARED_LOGIN.enabled,
     listen: listen ?? DEFAULT_SHARED_LOGIN.listen,
     refresh: refresh ?? DEFAULT_SHARED_LOGIN.refresh,
+    approved_apps: parseApprovedApps(
+      approved_apps,
+      "invalid proxy config: shared_login.approved_apps",
+    ),
     ...SWITCHES_ON,
     ...parseSwitches(value as Record<string, unknown>, "invalid proxy config: shared_login."),
   };
@@ -327,7 +339,7 @@ export async function openProxyConfigStore(path: string): Promise<ProxyConfigSto
     search_broker: copySearchBroker(DEFAULT_SEARCH_BROKER),
     routed_agents: { enabled: false, instructions: "", prefer_native_spawn_models: false },
     localhost: { ...SWITCHES_ON },
-    shared_login: { ...DEFAULT_SHARED_LOGIN },
+    shared_login: { ...DEFAULT_SHARED_LOGIN, approved_apps: [] },
   };
   try {
     config = parseProxyConfig(JSON.parse(await readFile(path, "utf8")));
@@ -345,7 +357,10 @@ export async function openProxyConfigStore(path: string): Promise<ProxyConfigSto
       search_broker: copySearchBroker(config.search_broker),
       routed_agents: { ...config.routed_agents },
       localhost: { ...config.localhost },
-      shared_login: { ...config.shared_login },
+      shared_login: {
+        ...config.shared_login,
+        approved_apps: structuredClone(config.shared_login.approved_apps),
+      },
       ...(config.route_sources === undefined
         ? {}
         : {

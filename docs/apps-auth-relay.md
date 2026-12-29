@@ -44,6 +44,9 @@ redirects. Explicit Apps authorization is preserved. Credentials stay in memory
 and are never added to captures or persisted configuration. Config-bundle
 overrides, model routing, and context transformations continue to work.
 
+The relay serves this machine only. For Codex on other machines, see
+[Approved Apps for Shared Login](approved-apps.md).
+
 Limitations:
 
 - The relay requires a loopback listener; use `--no-apps-auth-relay` when binding
