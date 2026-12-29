@@ -85,7 +85,7 @@ brew install niieani/tap/crabex
 crabex proxy
 ```
 
-The proxy runs anywhere Bun does; the background service is macOS-only.
+The proxy runs anywhere Bun does; the background service supports macOS and Linux (systemd).
 To build from source, install [Vite+](https://viteplus.dev) (`vp`, which provides
 Bun), clone this repository, and run:
 
@@ -175,8 +175,8 @@ crabex service tls status|renew|remove
 ## Privacy and security
 
 Crabex binds to loopback by default and is meant for a trusted, single-user
-machine. Captures stay on disk with owner-only permissions and never include
-headers. Your ChatGPT credentials are held in memory only; route tokens come from
+machine. Captures and the caches built from them stay on disk with owner-only
+permissions and never include headers. Your ChatGPT credentials are held in memory only; route tokens come from
 environment variables you name. See the [Apps relay limitations](docs/apps-auth-relay.md)
 before exposing the listener beyond localhost. [Shared Login](docs/shared-login.md) is the
 supported way to serve other machines; it is off by default. When you turn it on:

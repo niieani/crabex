@@ -1,6 +1,6 @@
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { readFile } from "node:fs/promises";
 
+import { restrictToOwner, writePrivateFile } from "../config/private-file.ts";
 import type {
   TransformationExecution,
   TransformationTelemetry,
@@ -161,6 +161,7 @@ export class StatsStore {
   }
 
   static async open(path: string): Promise<StatsStore> {
+    await restrictToOwner(path);
     let raw: string;
     try {
       raw = await readFile(path, "utf8");
@@ -459,13 +460,7 @@ export class StatsStore {
   }
 
   async #write(): Promise<void> {
-    await mkdir(dirname(this.#path), { recursive: true });
-    const temporary = join(
-      dirname(this.#path),
-      `.${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}.tmp`,
-    );
-    await writeFile(temporary, `${JSON.stringify(this.#data, null, 2)}\n`, "utf8");
-    await rename(temporary, this.#path);
+    await writePrivateFile(this.#path, `${JSON.stringify(this.#data, null, 2)}\n`);
   }
 }
 

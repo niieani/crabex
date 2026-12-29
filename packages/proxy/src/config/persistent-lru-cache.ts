@@ -1,6 +1,7 @@
-import { createHash, randomUUID } from "node:crypto";
-import { mkdir, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
-import { dirname } from "node:path";
+import { createHash } from "node:crypto";
+import { readFile, stat } from "node:fs/promises";
+
+import { writePrivateFile } from "./private-file.ts";
 
 interface CacheOptions<T> {
   maxEntries: number;
@@ -118,7 +119,7 @@ export class PersistentLruCache<T> {
               .map(({ entry }) => entry),
           }) + "\n";
         try {
-          await atomicWrite(this.#filePath, body);
+          await writePrivateFile(this.#filePath, body);
         } catch (error) {
           this.#dirty = true;
           this.#options.warn(`Could not persist session cache: ${errorMessage(error)}`);
@@ -210,18 +211,6 @@ export class PersistentLruCache<T> {
 
 function hashKey(key: string): string {
   return createHash("sha256").update(key).digest("hex");
-}
-
-async function atomicWrite(filePath: string, body: string): Promise<void> {
-  await mkdir(dirname(filePath), { recursive: true });
-  const temporary = `${filePath}.${randomUUID()}.tmp`;
-  try {
-    await writeFile(temporary, body, { mode: 0o600 });
-    await rename(temporary, filePath);
-  } catch (error) {
-    await unlink(temporary).catch(() => {});
-    throw error;
-  }
 }
 
 function record(value: unknown): value is Record<string, unknown> {

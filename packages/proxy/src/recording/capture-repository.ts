@@ -1,10 +1,11 @@
 import { createHash } from "node:crypto";
-import { mkdir, open, readdir, readFile, rename, stat, writeFile } from "node:fs/promises";
+import { open, readdir, readFile, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
 import { switchesFor } from "../config/entrance-switches.ts";
 import type { ModelCatalogStore } from "../config/model-catalog-store.ts";
 import type { ModelRouteStore } from "../config/model-route-store.ts";
+import { restrictToOwner, writePrivateFile } from "../config/private-file.ts";
 import type { ProxyConfigStore } from "../config/proxy-config-store.ts";
 import type { TransformationStore } from "../config/transformation-store.ts";
 import type { UpstreamCacheStore } from "../config/upstream-cache.ts";
@@ -123,6 +124,7 @@ export class FileCaptureRepository implements SnapshotSource {
   /** Loads the disk cache written by a previous run. Call once on boot. */
   async load(): Promise<void> {
     if (this.#cachePath === undefined) return;
+    await restrictCacheFiles(this.#cachePath);
     let raw: string;
     try {
       raw = await readFile(this.#cachePath, "utf8");
@@ -313,13 +315,7 @@ export class FileCaptureRepository implements SnapshotSource {
         right.timestamp.localeCompare(left.timestamp),
       ),
     };
-    await mkdir(dirname(this.#cachePath), { recursive: true });
-    const temporary = join(
-      dirname(this.#cachePath),
-      `.snapshots-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}.tmp`,
-    );
-    await writeFile(temporary, `${JSON.stringify(content)}\n`, "utf8");
-    await rename(temporary, this.#cachePath);
+    await writePrivateFile(this.#cachePath, `${JSON.stringify(content)}\n`);
   }
 
   /**
@@ -376,6 +372,18 @@ export class FileCaptureRepository implements SnapshotSource {
       return context;
     };
   }
+}
+
+/**
+ * Up to 1.2.2 the cache was written with default permissions, as were the temporary
+ * files an interrupted save left beside it. Both hold captured prompts.
+ */
+async function restrictCacheFiles(cachePath: string): Promise<void> {
+  const directory = dirname(cachePath);
+  const names = await readdir(directory).catch((): string[] => []);
+  const leftovers = names.filter((name) => /^\.snapshots-.+\.tmp$/.test(name));
+  for (const path of [cachePath, ...leftovers.map((name) => join(directory, name))])
+    await restrictToOwner(path);
 }
 
 function comboKey(snapshot: ContextSnapshot): string {
