@@ -1,9 +1,8 @@
 import type { LoginSource, LoginStatus } from "./login.ts";
 
 /**
- * Codex renews a ChatGPT access token on its next request once the last refresh is 8 days old,
- * and access tokens last 10 days. Waiting until the last day leaves the host's own Codex a day
- * to renew first. Refresh tokens are single-use, so the login is reread right before asking:
+ * Access tokens last 10 days, and Codex renews one only on a request made within 5 minutes of its
+ * expiry or later. Renewing in the last day keeps an idle host's login from expiring. Refresh tokens are single-use, so the login is reread right before asking:
  * once another Codex has renewed it, nothing is asked. Two processes can then only collide in
  * the second it takes app-server to start, the same risk as two Codex windows sharing a login.
  *
