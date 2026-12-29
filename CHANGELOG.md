@@ -2,38 +2,35 @@
 
 ## [1.3.0](https://github.com/niieani/crabex/compare/v1.2.2...v1.3.0) (2026-12-29)
 
-
 ### ⚠ BREAKING CHANGES
 
-* Shared Login traffic is now stored and routed by default. Up to 1.2.2 it was neither. The host stores client prompts, your transformations run on client requests, and clients can use the host's model routes, which spend its configured API keys without showing them. To keep the old behavior, turn off Capture, Transform and Routes for Shared Login on the Connection page, or in the proxy config before you upgrade. See [Upgrading](https://github.com/niieani/crabex/blob/main/docs/upgrading.md#130-shared-login-traffic-is-stored-and-routed).
+- Shared Login traffic is now stored and routed by default. Up to 1.2.2 it was neither. The host stores client prompts, your transformations run on client requests, and clients can use the host's model routes, which spend its configured API keys without showing them. To keep the old behavior, turn off Capture, Transform and Routes for Shared Login on the Connection page, or in the proxy config before you upgrade. See [Upgrading](https://github.com/niieani/crabex/blob/main/docs/upgrading.md#130-shared-login-traffic-is-stored-and-routed).
 
 ### Features
 
-* let Shared Login clients use approved ChatGPT Apps ([b6d3041](https://github.com/niieani/crabex/commit/b6d304131e584e57c58ec401aaefe226049e3605))
-* **proxy:** add capture, transform and route switches per entrance, and source targets ([439c8e8](https://github.com/niieani/crabex/commit/439c8e8bacfab4cf5d0e3362db311df9efc0d076))
-* **proxy:** let Shared Login clients use approved ChatGPT Apps ([e7b6129](https://github.com/niieani/crabex/commit/e7b612934461286622b74b17e6888ec1d653c2e0))
-* **proxy:** let the search broker use the Codex login with a fallback order ([0b30c78](https://github.com/niieani/crabex/commit/0b30c78d8b5a9f30e61b7a5ecc81982318181682))
-* **proxy:** let the search broker use the Codex login with a fallback order ([c1b0493](https://github.com/niieani/crabex/commit/c1b0493b7fe765c7bf5288c9180253d0702dac73))
-* **proxy:** send Shared Login traffic through the shared pipeline ([6b65dfe](https://github.com/niieani/crabex/commit/6b65dfee3364df95aa7a865b8df20016c5a7f534))
-* **proxy:** send Shared Login traffic through the shared pipeline ([ee187db](https://github.com/niieani/crabex/commit/ee187db26d1d629597b01a658d564871af493aa5))
-* switch capture, transformations and routes per entrance, and target transformations by source ([0fc796b](https://github.com/niieani/crabex/commit/0fc796b40d353319eb7a264df11d40842d9e6c31))
-* **ui:** add the entrance switches, source filters and transformation targets ([5a8fda7](https://github.com/niieani/crabex/commit/5a8fda752eb0fbfbc33dd063840412640179cf78))
-* **ui:** manage approved Apps for Shared Login ([0f16f0d](https://github.com/niieani/crabex/commit/0f16f0daeccf75a7cb6a014facfcf4e42bcf2bc4))
-* **ui:** serve UI pages with a Content Security Policy ([b31955e](https://github.com/niieani/crabex/commit/b31955e2f181e7824f064067ab38fd66df1e2779))
-* **ui:** show the source of captures and live requests ([b122fd8](https://github.com/niieani/crabex/commit/b122fd8c10356fafdc519978d602cdddfd79be55))
-
+- let Shared Login clients use approved ChatGPT Apps ([b6d3041](https://github.com/niieani/crabex/commit/b6d304131e584e57c58ec401aaefe226049e3605))
+- **proxy:** add capture, transform and route switches per entrance, and source targets ([439c8e8](https://github.com/niieani/crabex/commit/439c8e8bacfab4cf5d0e3362db311df9efc0d076))
+- **proxy:** let Shared Login clients use approved ChatGPT Apps ([e7b6129](https://github.com/niieani/crabex/commit/e7b612934461286622b74b17e6888ec1d653c2e0))
+- **proxy:** let the search broker use the Codex login with a fallback order ([0b30c78](https://github.com/niieani/crabex/commit/0b30c78d8b5a9f30e61b7a5ecc81982318181682))
+- **proxy:** let the search broker use the Codex login with a fallback order ([c1b0493](https://github.com/niieani/crabex/commit/c1b0493b7fe765c7bf5288c9180253d0702dac73))
+- **proxy:** send Shared Login traffic through the shared pipeline ([6b65dfe](https://github.com/niieani/crabex/commit/6b65dfee3364df95aa7a865b8df20016c5a7f534))
+- **proxy:** send Shared Login traffic through the shared pipeline ([ee187db](https://github.com/niieani/crabex/commit/ee187db26d1d629597b01a658d564871af493aa5))
+- switch capture, transformations and routes per entrance, and target transformations by source ([0fc796b](https://github.com/niieani/crabex/commit/0fc796b40d353319eb7a264df11d40842d9e6c31))
+- **ui:** add the entrance switches, source filters and transformation targets ([5a8fda7](https://github.com/niieani/crabex/commit/5a8fda752eb0fbfbc33dd063840412640179cf78))
+- **ui:** manage approved Apps for Shared Login ([0f16f0d](https://github.com/niieani/crabex/commit/0f16f0daeccf75a7cb6a014facfcf4e42bcf2bc4))
+- **ui:** serve UI pages with a Content Security Policy ([b31955e](https://github.com/niieani/crabex/commit/b31955e2f181e7824f064067ab38fd66df1e2779))
+- **ui:** show the source of captures and live requests ([b122fd8](https://github.com/niieani/crabex/commit/b122fd8c10356fafdc519978d602cdddfd79be55))
 
 ### Bug Fixes
 
-* correct the localhost Codex setup for chatgpt_base_url ([b48d3ff](https://github.com/niieani/crabex/commit/b48d3ff2635a3ec2f3e424aca1a565d7bed2880a))
-* **recording:** keep the snapshot cache and stats owner-only ([605ab7e](https://github.com/niieani/crabex/commit/605ab7e1305e7b131ff05958840a987ff8710f55))
-* **recording:** keep the snapshot cache and stats owner-only ([3c3a3ca](https://github.com/niieani/crabex/commit/3c3a3caba537cf6e941322a80452ae1ec69ed1db))
-* **ui:** stop the Connection page writing a chatgpt_base_url that breaks Codex ([7521b57](https://github.com/niieani/crabex/commit/7521b57d7afbcc3249935d5c04350df53e6f69cc))
-
+- correct the localhost Codex setup for chatgpt_base_url ([b48d3ff](https://github.com/niieani/crabex/commit/b48d3ff2635a3ec2f3e424aca1a565d7bed2880a))
+- **recording:** keep the snapshot cache and stats owner-only ([605ab7e](https://github.com/niieani/crabex/commit/605ab7e1305e7b131ff05958840a987ff8710f55))
+- **recording:** keep the snapshot cache and stats owner-only ([3c3a3ca](https://github.com/niieani/crabex/commit/3c3a3caba537cf6e941322a80452ae1ec69ed1db))
+- **ui:** stop the Connection page writing a chatgpt_base_url that breaks Codex ([7521b57](https://github.com/niieani/crabex/commit/7521b57d7afbcc3249935d5c04350df53e6f69cc))
 
 ### Documentation
 
-* describe the shared pipeline, its switches and sources ([a08d817](https://github.com/niieani/crabex/commit/a08d817b2925c1746ea879f2c7b41e11abd9d4d7))
+- describe the shared pipeline, its switches and sources ([a08d817](https://github.com/niieani/crabex/commit/a08d817b2925c1746ea879f2c7b41e11abd9d4d7))
 
 ## [1.2.2](https://github.com/niieani/crabex/compare/v1.2.1...v1.2.2) (2026-12-20)
 
