@@ -188,7 +188,8 @@ function ToggleCard({
         </div>
         <button
           type="button"
-          disabled={pending}
+          aria-label={`${toggle.enabled ? "Disable" : "Enable"} ${toggle.label}`}
+          disabled={pending || (!toggle.enabled && toggle.blockedReason !== undefined)}
           onClick={() => onChange(!toggle.enabled)}
           className={`shrink-0 rounded-full px-3 py-1 text-xs font-semibold disabled:opacity-50 ${
             toggle.enabled ? "bg-accent-dim text-accent" : "bg-canvas text-muted"
@@ -198,6 +199,11 @@ function ToggleCard({
         </button>
       </div>
       <p className="mt-3 text-xs leading-5 text-muted">{toggle.description}</p>
+      {toggle.blockedReason === undefined ? null : (
+        <p className={`mt-2 text-xs leading-5 ${toggle.enabled ? "text-danger" : "text-muted"}`}>
+          {toggle.blockedReason}
+        </p>
+      )}
       <div className="mt-3 space-y-1.5 text-[10px]">
         <p className="font-mono text-muted">
           proxied: <span className="text-content">{toggle.managedValue}</span>

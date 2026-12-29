@@ -402,6 +402,7 @@ export interface CodexConfigToggle {
   label: string;
   description: string;
   managedValue: string;
+  blockedReason?: string;
   enabled: boolean;
   effectiveValue?: string;
   preservedValue?: string;

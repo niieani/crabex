@@ -11,6 +11,8 @@ export interface CodexConfigToggleDefinition {
   label: string;
   description: string;
   managedValue: string;
+  /** Why this setting would break Codex with the current listener; it can then only be turned off. */
+  blockedReason?: string;
 }
 
 export interface CodexConfigToggleState extends CodexConfigToggleDefinition {
@@ -36,6 +38,14 @@ export function defaultCodexConfigPath(): string {
   return join(codexHome, "config.toml");
 }
 
+/**
+ * Since 0.156, Codex with a ChatGPT login refuses every turn when `chatgpt_base_url` is not HTTPS
+ * ("workspace backend must use an HTTPS origin without credentials"). `openai_base_url` has no such
+ * rule.
+ */
+const CHATGPT_NEEDS_HTTPS =
+  "Codex 0.156 and later refuses every turn when this address is not HTTPS, and Crabex is listening on HTTP. Leave it off, or run Crabex with HTTPS. Models and Apps work without it.";
+
 export function codexConfigToggles(proxyOrigin: string): CodexConfigToggleDefinition[] {
   return [
     {
@@ -51,6 +61,7 @@ export function codexConfigToggles(proxyOrigin: string): CodexConfigToggleDefini
       description:
         "Route the config bundle and Apps through the proxy. Keep the Apps authentication relay below enabled for native Apps access.",
       managedValue: `${proxyOrigin}/backend-api`,
+      ...(proxyOrigin.startsWith("https:") ? {} : { blockedReason: CHATGPT_NEEDS_HTTPS }),
     },
   ];
 }
@@ -103,6 +114,9 @@ export function createCodexConfigManager(options: {
       const definition = definitions.find((item) => item.key === key);
       if (definition === undefined) {
         throw new Error(`unsupported codex config toggle: ${key}`);
+      }
+      if (enabled && definition.blockedReason !== undefined) {
+        throw new Error(definition.blockedReason);
       }
       const text = (await readText()) ?? "";
       const next = applyCodexConfigToggle(text, key, definition.managedValue, enabled);

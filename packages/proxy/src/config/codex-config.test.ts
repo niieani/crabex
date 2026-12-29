@@ -126,7 +126,7 @@ describe("createCodexConfigManager", () => {
     const configPath = join(directory, "config.toml");
     const manager = createCodexConfigManager({
       configPath,
-      proxyOrigin: "http://127.0.0.1:8765",
+      proxyOrigin: "https://127.0.0.1:8765",
     });
 
     expect((await manager.state()).exists).toBe(false);
@@ -134,8 +134,30 @@ describe("createCodexConfigManager", () => {
     expect(enabled.exists).toBe(true);
     const toggle = enabled.toggles.find((item) => item.key === "chatgpt_base_url")!;
     expect(toggle.enabled).toBe(true);
-    expect(toggle.managedValue).toBe("http://127.0.0.1:8765/backend-api");
+    expect(toggle.managedValue).toBe("https://127.0.0.1:8765/backend-api");
+    expect(toggle.blockedReason).toBeUndefined();
     expect((await stat(configPath)).mode & 0o777).toBe(0o600);
+  });
+
+  it("only turns chatgpt_base_url off when the proxy is not on HTTPS", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "act-codex-config-"));
+    const configPath = join(directory, "config.toml");
+    const origin = "http://127.0.0.1:8765";
+    const manager = createCodexConfigManager({ configPath, proxyOrigin: origin });
+    const chatgpt = async () =>
+      (await manager.state()).toggles.find((item) => item.key === "chatgpt_base_url")!;
+
+    await expect(manager.setEnabled("chatgpt_base_url", true)).rejects.toThrow("not HTTPS");
+    expect((await manager.state()).exists).toBe(false);
+
+    // As written by an earlier version.
+    await Bun.write(
+      configPath,
+      applyCodexConfigToggle("", "chatgpt_base_url", `${origin}/backend-api`, true),
+    );
+    expect(await chatgpt()).toMatchObject({ enabled: true, blockedReason: expect.any(String) });
+    await manager.setEnabled("chatgpt_base_url", false);
+    expect((await chatgpt()).enabled).toBe(false);
   });
 
   it("rejects unsupported toggle keys", async () => {
