@@ -227,13 +227,49 @@ function isAdditionalTools(item: unknown): item is Payload {
 
 function normalizeResponsesTools(payload: Payload): Payload {
   if (!Array.isArray(payload.input)) return payload;
-  const declaration = payload.input.findLast(isAdditionalTools);
-  if (declaration === undefined) return payload;
-  // Responses Lite puts the turn's tool list in the transcript. A later list
-  // replaces an earlier one, and an explicit top-level list is authoritative.
-  const tools = payload.tools === undefined ? declaration.tools : payload.tools;
-  if (!Array.isArray(tools)) {
-    throw new ToolPolicyError("Responses additional_tools requires a tools array");
+  const additions = payload.input.filter(isAdditionalTools);
+  if (additions.length === 0) return payload;
+  if (payload.tools !== undefined && !Array.isArray(payload.tools))
+    throw new ToolPolicyError("Responses tools requires a tools array");
+  const tools = [...(payload.tools ?? [])];
+  for (const addition of additions) {
+    if (!Array.isArray(addition.tools))
+      throw new ToolPolicyError("Responses additional_tools requires a tools array");
+    mergeTools(tools, addition.tools);
   }
   return { ...payload, input: payload.input.filter((item) => !isAdditionalTools(item)), tools };
+}
+
+function mergeTools(target: unknown[], additions: unknown[]): void {
+  for (const addition of additions) {
+    if (typeof addition !== "object" || addition === null || Array.isArray(addition)) {
+      target.push(addition);
+      continue;
+    }
+    const tool = addition as Payload;
+    const key = typeof tool.name === "string" ? tool.name : tool.type;
+    const index = target.findIndex((candidate) => {
+      if (typeof candidate !== "object" || candidate === null || Array.isArray(candidate))
+        return false;
+      const existing = candidate as Payload;
+      return (typeof existing.name === "string" ? existing.name : existing.type) === key;
+    });
+    if (index < 0) {
+      target.push(tool);
+    } else {
+      const existing = target[index] as Payload;
+      if (
+        tool.type === "namespace" &&
+        existing.type === "namespace" &&
+        Array.isArray(tool.tools) &&
+        Array.isArray(existing.tools)
+      ) {
+        const children = [...existing.tools];
+        mergeTools(children, tool.tools);
+        target[index] = { ...existing, ...tool, tools: children };
+      } else {
+        target[index] = tool;
+      }
+    }
+  }
 }
