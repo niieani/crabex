@@ -920,14 +920,22 @@ async function proxyHttpRequest(
       nativeHttpDecision?.preferNative &&
       nativeHttpDecision.hasUpstreamFallback
     ) {
-      const nativeBody =
+      const sanitizedNative = sanitizeMixedProviderHistory(matchedRoute.inspected.payload, {
+        target: "native",
+      });
+      const stripFast =
         (routingOnlyFastMode || nativeHttpDecision.nativeTarget?.stripServiceTier) &&
-        isFastServiceTier(matchedRoute.inspected.payload)
-          ? JSON.stringify(stripServiceTierFromPayload(matchedRoute.inspected.payload))
+        isFastServiceTier(sanitizedNative);
+      const nativeBody =
+        sanitizedNative !== matchedRoute.inspected.payload || stripFast
+          ? JSON.stringify(
+              stripFast ? stripServiceTierFromPayload(sanitizedNative) : sanitizedNative,
+            )
           : undefined;
       const nativeHeaders = { ...headers };
       if (nativeBody !== undefined) {
         captureEffectivePayload = nativeBody;
+        delete nativeHeaders["content-encoding"];
         delete nativeHeaders["content-length"];
       }
       const nativeCandidate = await sendNative(nativeHeaders, nativeBody ?? outbound).catch(

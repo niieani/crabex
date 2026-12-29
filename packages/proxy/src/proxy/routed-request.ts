@@ -237,7 +237,37 @@ function normalizeResponsesTools(payload: Payload): Payload {
       throw new ToolPolicyError("Responses additional_tools requires a tools array");
     mergeTools(tools, addition.tools);
   }
-  return { ...payload, input: payload.input.filter((item) => !isAdditionalTools(item)), tools };
+  // Anthropic flattens the `functions` namespace onto the wire. If Codex also
+  // supplied a tool with that name at the top level, keep the newer namespace
+  // declaration so the wire name remains unique and the call decodes correctly.
+  const functions = tools.find(
+    (tool) =>
+      typeof tool === "object" &&
+      tool !== null &&
+      !Array.isArray(tool) &&
+      tool.type === "namespace" &&
+      tool.name === "functions",
+  ) as Payload | undefined;
+  const flattenedNames = new Set(
+    (Array.isArray(functions?.tools) ? functions.tools : [])
+      .map((tool) =>
+        typeof tool === "object" && tool !== null && !Array.isArray(tool) ? tool.name : undefined,
+      )
+      .filter((name): name is string => typeof name === "string"),
+  );
+  const uniqueTools = tools.filter(
+    (tool) =>
+      typeof tool !== "object" ||
+      tool === null ||
+      Array.isArray(tool) ||
+      tool.type === "namespace" ||
+      !flattenedNames.has(tool.name as string),
+  );
+  return {
+    ...payload,
+    input: payload.input.filter((item) => !isAdditionalTools(item)),
+    tools: uniqueTools,
+  };
 }
 
 function mergeTools(target: unknown[], additions: unknown[]): void {

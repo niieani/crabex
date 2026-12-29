@@ -31,7 +31,7 @@ const completed = `data: ${JSON.stringify({
 })}\n\n`;
 const sse = () => new Response(completed, { headers: { "content-type": "text/event-stream" } });
 
-function upstream(answer: () => Response = sse) {
+function upstream(answer: (request: Request) => Response | Promise<Response> = sse) {
   const seen: Seen[] = [];
   const server = Bun.serve({
     port: 0,
@@ -45,7 +45,7 @@ function upstream(answer: () => Response = sse) {
         serving.upgrade(request);
         return undefined;
       }
-      return answer();
+      return answer(request);
     },
     websocket: {
       message: (socket) => void socket.send(completed.slice("data: ".length).trim()),
@@ -173,6 +173,39 @@ describe("the pipeline's ChatGPT login", () => {
     );
     expect(chatgpt.seen).toEqual([native]);
     expect(gateway.seen).toEqual([routed]);
+  });
+
+  it("removes Claude reasoning before a native-first ChatGPT request", async () => {
+    let seenInput: { type: string; encrypted_content?: string }[] = [];
+    const chatgpt = upstream(async (request) => {
+      const payload = (await request.json()) as { input: typeof seenInput };
+      seenInput = payload.input;
+      return seenInput.some((item) => item.encrypted_content?.startsWith("acta1:"))
+        ? Response.json({ error: { code: "invalid_encrypted_content" } }, { status: 400 })
+        : sse();
+    });
+    const gateway = upstream();
+    const origin = await entrance(chatgpt.origin, [
+      route(gateway.origin, "gpt-6.2-sol", {
+        targets: [{ kind: "native" }, { upstream_model: "gpt-6.2-sol" }],
+      }),
+    ]);
+    expect(
+      await overHttp(origin, {
+        model: "gpt-6.2-sol",
+        stream: true,
+        input: [
+          { type: "reasoning", id: "claude", encrypted_content: "acta1:sealed" },
+          { type: "reasoning", id: "gpt", encrypted_content: "gAAAA-own" },
+          { type: "message", role: "user", content: [{ type: "input_text", text: "Continue" }] },
+        ],
+      }),
+    ).toContain("response.completed");
+    expect(seenInput).toEqual([
+      { type: "reasoning", id: "gpt", encrypted_content: "gAAAA-own" },
+      { type: "message", role: "user", content: [{ type: "input_text", text: "Continue" }] },
+    ]);
+    expect(gateway.seen).toEqual([]);
   });
 
   it("is asked for again for each web search on an open WebSocket", async () => {

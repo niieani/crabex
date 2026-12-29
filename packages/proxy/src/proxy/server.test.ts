@@ -3804,6 +3804,8 @@ describe("model routing and config bundle override", () => {
           stream: true,
           tools: [
             { type: "function", name: "exec_command", parameters: { type: "object" } },
+            { type: "function", name: "request_user_input_async", parameters: { type: "object" } },
+            { type: "function", name: "list_agent_models", parameters: { type: "object" } },
             {
               type: "namespace",
               name: "mcp__cua_repl",
@@ -3814,7 +3816,19 @@ describe("model routing and config bundle override", () => {
             {
               type: "additional_tools",
               tools: [
-                { type: "namespace", name: "functions", tools: [{ type: "custom", name: "exec" }] },
+                {
+                  type: "namespace",
+                  name: "functions",
+                  tools: [
+                    { type: "custom", name: "exec" },
+                    {
+                      type: "function",
+                      name: "request_user_input_async",
+                      parameters: { type: "object" },
+                    },
+                    { type: "function", name: "list_agent_models", parameters: { type: "object" } },
+                  ],
+                },
                 {
                   type: "namespace",
                   name: "mcp__cua_repl",
