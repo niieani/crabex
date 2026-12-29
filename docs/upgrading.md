@@ -2,6 +2,7 @@
 
 - [1.3.0: Shared Login traffic is stored and routed](#130-shared-login-traffic-is-stored-and-routed)
 - [1.3.0: the snapshot cache is owner-only](#130-the-snapshot-cache-is-owner-only)
+- [1.3.0: `chatgpt_base_url` needs HTTPS](#130-chatgpt_base_url-needs-https)
 - [From agent-context-trimmer](#from-agent-context-trimmer)
 
 ## 1.3.0: Shared Login traffic is stored and routed
@@ -48,6 +49,17 @@ The first time you start 1.3.0, it sets these files to mode `0600`, including te
 interrupted save of the snapshot cache. It only does this in the data directory it runs with. For other
 copies, such as a `.crabex/` directory you no longer use, delete them or run
 `chmod 600 .crabex/snapshot-cache.json .crabex/stats.json`.
+
+## 1.3.0: `chatgpt_base_url` needs HTTPS
+
+Earlier setup instructions pointed both `openai_base_url` and `chatgpt_base_url` at Crabex. Since 0.156,
+Codex with a ChatGPT login refuses every turn when `chatgpt_base_url` is an `http://` address, with
+`workspace backend must use an HTTPS origin without credentials`. If your Crabex address starts with
+`http://`, turn **ChatGPT services** off on the **Connection** page, or remove the setting from Codex's
+`config.toml`. Models and Apps keep working. From 1.3.0, the page no longer turns it on without HTTPS.
+
+Nothing changes for a service installed with `--https`, or for the script that Shared Login clients use
+for [approved Apps](approved-apps.md).
 
 ## From agent-context-trimmer
 

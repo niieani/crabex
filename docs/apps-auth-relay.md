@@ -1,21 +1,24 @@
 # Apps authentication relay
 
-When `chatgpt_base_url` points at Crabex, Codex also sends Apps MCP traffic
-here. Codex withholds its ambient ChatGPT login from a localhost MCP endpoint,
-which can leave Slack, Drive, and other native Apps tools unavailable with an
-upstream `451 no_biscuit_no_service` response.
+You need this only if `chatgpt_base_url` points at Crabex. Without that setting,
+Codex talks to ChatGPT Apps directly and they work as usual.
 
-For a single-account local setup, credential reuse is enabled by default:
+With it, Codex also sends Apps MCP traffic here. Codex withholds its ambient
+ChatGPT login from a localhost MCP endpoint, which can leave Slack, Drive, and
+other native Apps tools unavailable with an upstream `451 no_biscuit_no_service`
+response. The relay adds the login back. It is on by default, for a
+single-account local setup.
 
-```sh
-vp run dev:proxy
-```
-
-Keep both proxy settings in Codex:
+Crabex must listen on HTTPS: since 0.156, Codex with a ChatGPT login refuses
+every turn when `chatgpt_base_url` is an `http://` address (`workspace backend
+must use an HTTPS origin without credentials`). On macOS,
+[`service install --https`](service.md#local-https-and-keychain-trust) sets up
+HTTPS and both Codex settings. Elsewhere, start the proxy with `--tls-dir`, make
+Codex trust its CA through `CODEX_CA_CERTIFICATE`, and set:
 
 ```toml
-openai_base_url = "http://127.0.0.1:8765/backend-api/codex"
-chatgpt_base_url = "http://127.0.0.1:8765/backend-api"
+openai_base_url = "https://127.0.0.1:8765/backend-api/codex"
+chatgpt_base_url = "https://127.0.0.1:8765/backend-api"
 ```
 
 Use **Connection → Proxy settings → Apps authentication relay** to toggle it.
@@ -45,7 +48,9 @@ and are never added to captures or persisted configuration. Config-bundle
 overrides, model routing, and context transformations continue to work.
 
 The relay serves this machine only. For Codex on other machines, see
-[Approved Apps for Shared Login](approved-apps.md).
+[Approved Apps for Shared Login](approved-apps.md). Those clients do point
+`chatgpt_base_url` at an `http://` address. That works because they sign in with a
+Client Key instead of a ChatGPT login.
 
 Limitations:
 

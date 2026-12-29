@@ -7,6 +7,9 @@ minutes; restart Codex to apply a change immediately. crabex does not bypass the
 plan gate, and policy enforced outside this bundle (for example, device
 management) is unaffected.
 
+This works only when Codex's `chatgpt_base_url` points at crabex, which requires
+[HTTPS](service.md#local-https-and-keychain-trust).
+
 Advanced has four tabs:
 
 - **Workarounds**: switches that add generated fragments on top of the

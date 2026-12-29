@@ -95,24 +95,27 @@ vp run build
 ./packages/proxy/dist/cli.mjs proxy
 ```
 
-Open <http://127.0.0.1:8765>. On the **Connection** page, turn on both endpoint
-toggles. Or add them to `~/.codex/config.toml` yourself:
+Open <http://127.0.0.1:8765>. On the **Connection** page, turn on **Responses
+& models**. Or add the setting to `~/.codex/config.toml` yourself:
 
 ```toml
 openai_base_url = "http://127.0.0.1:8765/backend-api/codex"
-chatgpt_base_url = "http://127.0.0.1:8765/backend-api"
 ```
 
-Prefer to opt in for a single CLI session? Pass both settings on the command line:
+> [!IMPORTANT]
+> Don't point `chatgpt_base_url` at an `http://` address. Codex 0.156 and later then refuses every
+> turn with `workspace backend must use an HTTPS origin without credentials`. You need that setting
+> only for [managed config bundles](docs/config-bundle.md) or to send Apps traffic through Crabex, and
+> it needs [HTTPS](docs/service.md#local-https-and-keychain-trust).
+
+Prefer to opt in for a single CLI session? Pass it on the command line:
 
 ```sh
-codex \
-  -c 'openai_base_url="http://127.0.0.1:8765/backend-api/codex"' \
-  -c 'chatgpt_base_url="http://127.0.0.1:8765/backend-api"'
+codex -c 'openai_base_url="http://127.0.0.1:8765/backend-api/codex"'
 ```
 
-For a reusable opt-in profile on current Codex versions, put those two TOML
-settings in `~/.codex/crabex.config.toml` and run `codex --profile crabex`.
+For a reusable opt-in profile on current Codex versions, put that TOML
+setting in `~/.codex/crabex.config.toml` and run `codex --profile crabex`.
 See the [Codex configuration guide](https://developers.openai.com/codex/config-basic)
 for configuration precedence and profile support.
 

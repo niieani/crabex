@@ -41,9 +41,10 @@ Changes apply without a restart. Revoking a key stops it at once and closes its 
 
 ## Login renewal
 
-ChatGPT access tokens last about 10 days. Codex on the host renews the login whenever you use it
-and the last renewal is 8 days old. While Shared Login is on, Crabex covers idle hosts: every 5
-minutes it reads `auth.json`, and in the login's last day before expiry it runs
+ChatGPT access tokens last about 10 days. Codex on the host renews the login only when you use it
+within 5 minutes of its expiry or later. While Shared Login is on, Crabex renews it earlier, so
+clients don't meet an expired login: every 5 minutes it reads `auth.json`, and in the login's last
+day before expiry it runs
 `codex app-server` on the same Codex home and asks it to refresh the token. Codex performs the
 exchange and saves the result, so Crabex never handles the refresh token.
 
