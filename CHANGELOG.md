@@ -2,10 +2,9 @@
 
 ## [1.3.1](https://github.com/niieani/crabex/compare/v1.3.0...v1.3.1) (2026-12-30)
 
-
 ### Bug Fixes
 
-* **proxy:** guard non-create WebSocket frames on bridged Responses sockets ([416b7ac](https://github.com/niieani/crabex/commit/416b7ac5973d38a07dd3f66b73472d3049bfc9e7))
+- **proxy:** guard non-create WebSocket frames on bridged Responses sockets ([416b7ac](https://github.com/niieani/crabex/commit/416b7ac5973d38a07dd3f66b73472d3049bfc9e7))
 
 ## [1.3.0](https://github.com/niieani/crabex/compare/v1.2.2...v1.3.0) (2026-12-29)
 
