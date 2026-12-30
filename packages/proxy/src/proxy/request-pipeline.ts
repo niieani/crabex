@@ -277,6 +277,12 @@ export interface SocketData {
   proxyConfigSource?: Pick<ProxyConfigStore, "get">;
   responsesSocket: boolean;
   bridgeAbort?: AbortController;
+  /** Origin of an in-flight bridged HTTP response.create on this WebSocket. */
+  activeBridgedOrigin?: CaptureUpstreamOrigin;
+  /** Which peer served the most recent response.create on this WebSocket. */
+  lastTurnTarget?: "bridged-http" | "upstream-ws";
+  /** Origin of the most recent bridged HTTP turn on this WebSocket. */
+  lastBridgedOrigin?: CaptureUpstreamOrigin;
   upstream?: WebSocket;
   recorder: EventRecorder;
   client?: Bun.ServerWebSocket<SocketData>;
@@ -377,21 +383,64 @@ const socketHandler: Bun.WebSocketHandler<SocketData> = {
   },
   message(client, message) {
     const data = client.data;
-    if (data.bridgeAbort && typeof message === "string") {
-      try {
-        if (JSON.parse(message).type === "response.cancel") {
-          data.bridgeAbort.abort();
+    const encoding = typeof message === "string" ? "utf8" : "base64";
+    const frame = data.responsesSocket ? parseResponsesSocketFrame(message) : undefined;
+    if (frame !== undefined && frame.kind !== "response.create") {
+      if (frame.kind === "response.cancel" && data.bridgeAbort !== undefined) {
+        data.bridgeAbort.abort();
+        return;
+      }
+      if (data.activeBridgedOrigin !== undefined) {
+        const origin = data.activeBridgedOrigin;
+        if (frame.kind === "response.interrupt") {
+          try {
+            refuseForeignResponse(data, message);
+          } catch (error) {
+            if (isAnswerable(error)) {
+              const { event } = failureEvent(error, data.context);
+              if (client.readyState === WebSocket.OPEN) client.send(event);
+              return;
+            }
+            data.context.logFailure?.(errorMessage(error));
+            closePair(data, 1011, "capture failed");
+            return;
+          }
+          void recordAndRejectBridgedInterrupt(data, message as string, frame.responseId, origin);
           return;
         }
-      } catch {
-        /* ordinary frame */
+        if (frame.kind === "other") {
+          void recordIgnoredControlFrame(data, message, encoding, frame.frameType, origin);
+          return;
+        }
       }
     }
-    const encoding = typeof message === "string" ? "utf8" : "base64";
     data.clientToUpstream = data.clientToUpstream
       .then(async () => {
         if (data.closed) return;
         refuseForeignResponse(data, message);
+        if (
+          frame !== undefined &&
+          frame.kind !== "response.create" &&
+          (data.lastTurnTarget === "bridged-http" || data.upstream === undefined)
+        ) {
+          if (frame.kind === "response.interrupt") {
+            await recordAndRejectBridgedInterrupt(
+              data,
+              message as string,
+              frame.responseId,
+              data.lastBridgedOrigin,
+            );
+          } else if (frame.kind === "other") {
+            await recordIgnoredControlFrame(
+              data,
+              message,
+              encoding,
+              frame.frameType,
+              data.lastBridgedOrigin,
+            );
+          }
+          return;
+        }
         if (data.connectedRoute !== undefined && !data.switches().routes) leaveRoute(data);
         const processed = processClientPayload(message, encoding, data.transformationSource.get(), {
           source: data.context.source,
@@ -623,6 +672,8 @@ const socketHandler: Bun.WebSocketHandler<SocketData> = {
         if (upstream === undefined || upstream.readyState !== WebSocket.OPEN) {
           throw new Error("upstream websocket is not open");
         }
+        if (frame === undefined || frame.kind === "response.create")
+          data.lastTurnTarget = "upstream-ws";
         upstream.send(outbound);
       })
       .catch((error) => {
@@ -648,6 +699,7 @@ function leaveRoute(data: SocketData): void {
   data.upstream = undefined;
   data.upstreamOrigin = undefined;
   data.connectedRoute = undefined;
+  if (data.lastTurnTarget === "upstream-ws") data.lastTurnTarget = undefined;
   if (upstream !== undefined) closeUpstream(upstream, 1000, "model routes turned off");
 }
 
@@ -689,10 +741,20 @@ class ForeignResponseError extends Error {
  * refers to stored items either.
  */
 function refuseForeignResponse(
-  data: Pick<SocketData, "context" | "ownResponses">,
+  data: Pick<SocketData, "context" | "ownResponses" | "activeBridgedOrigin" | "lastTurnTarget">,
   body: string | ArrayBuffer | Uint8Array,
 ): void {
   if (data.context.source.kind === "local") return;
+  const frame = parseResponsesSocketFrame(body);
+  if (frame.kind === "response.interrupt") {
+    const ownStatelessBridge =
+      frame.responseId === "" &&
+      (data.activeBridgedOrigin !== undefined || data.lastTurnTarget === "bridged-http");
+    if (!ownStatelessBridge && !data.ownResponses.has(frame.responseId)) {
+      throw new ForeignResponseError();
+    }
+    return;
+  }
   const payload = inspectResponseModel(body)?.payload;
   if (
     Array.isArray(payload?.input) &&
@@ -1850,6 +1912,45 @@ async function runBridgedCreate(
     kind: "gateway-http",
     url: responseTargetUrl(route, bridge.search).toString(),
   };
+  data.activeBridgedOrigin = origin;
+  data.lastTurnTarget = "bridged-http";
+  data.lastBridgedOrigin = origin;
+  try {
+    await runBridgedCreateBody(
+      data,
+      bridge,
+      route,
+      inspected,
+      rawMessage,
+      encoding,
+      processed,
+      liveRequestId,
+      routingBase,
+      origin,
+      sourceFamily,
+      targetFamily,
+      agentScope,
+    );
+  } finally {
+    data.activeBridgedOrigin = undefined;
+  }
+}
+
+async function runBridgedCreateBody(
+  data: SocketData,
+  bridge: BridgeContext,
+  route: ModelRoute,
+  inspected: { payload: Record<string, unknown>; model: string },
+  rawMessage: string | ArrayBuffer | Uint8Array,
+  encoding: "utf8" | "base64",
+  processed: ReturnType<typeof processClientPayload>,
+  liveRequestId: string,
+  routingBase: CaptureRouting,
+  origin: CaptureUpstreamOrigin,
+  sourceFamily?: string,
+  targetFamily?: string,
+  agentScope?: string,
+): Promise<void> {
   let captureEffectivePayload = processed.effectivePayload;
   const recordRequest = (routing: CaptureRouting) =>
     data.recorder.record("websocket", "client_to_upstream", rawMessage, encoding, {
@@ -2126,6 +2227,104 @@ function queueBridgedMessage(
       rememberOwnResponse(data, message);
       if (client.send(message) === 0) throw new Error("client websocket send failed");
       observeResponseEvent(data, message);
+    })
+    .catch(() => closePair(data, 1011, "capture failed"));
+  return data.upstreamToClient;
+}
+
+type ResponsesSocketFrame =
+  | { kind: "response.create" }
+  | { kind: "response.interrupt"; responseId: string }
+  | { kind: "response.cancel" }
+  | { kind: "other"; frameType?: string };
+
+function parseResponsesSocketFrame(value: string | ArrayBuffer | Uint8Array): ResponsesSocketFrame {
+  if (typeof value !== "string") return { kind: "other" };
+  try {
+    const parsed: unknown = JSON.parse(value);
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+      return { kind: "other" };
+    }
+    const record = parsed as Record<string, unknown>;
+    if (record.type === "response.create") return { kind: "response.create" };
+    if (record.type === "response.interrupt") {
+      return {
+        kind: "response.interrupt",
+        responseId: typeof record.response_id === "string" ? record.response_id : "",
+      };
+    }
+    if (record.type === "response.cancel") return { kind: "response.cancel" };
+    return {
+      kind: "other",
+      ...(typeof record.type === "string" ? { frameType: record.type } : {}),
+    };
+  } catch {
+    return { kind: "other" };
+  }
+}
+
+function interruptFailedEvent(responseId: string, message: string): string {
+  return JSON.stringify({
+    type: "response.interrupt.failed",
+    response_id: responseId,
+    error: { code: "interrupt_not_supported", message },
+  });
+}
+
+function recordAndRejectBridgedInterrupt(
+  data: SocketData,
+  rawMessage: string,
+  responseId: string,
+  origin: CaptureUpstreamOrigin | undefined,
+): Promise<void> {
+  const reply = interruptFailedEvent(
+    responseId,
+    "Bridged HTTP upstream does not support response interruption",
+  );
+  // Serialize on upstreamToClient so the acknowledgement never interleaves with
+  // an in-flight bridged stream and capture order matches wire order.
+  data.upstreamToClient = data.upstreamToClient
+    .then(async () => {
+      if (data.closed) return;
+      await data.recorder.record("websocket", "client_to_upstream", rawMessage, "utf8", {
+        harness: data.harness,
+        project: data.project,
+        ...(origin === undefined ? {} : { origin }),
+      });
+      await data.recorder.record("websocket", "upstream_to_client", reply, "utf8", {
+        harness: data.harness,
+        project: data.project,
+        ...(origin === undefined ? {} : { origin }),
+      });
+      const client = data.client;
+      if (client === undefined || client.readyState !== WebSocket.OPEN) {
+        throw new Error("client websocket is not open");
+      }
+      if (client.send(reply) === 0) throw new Error("client websocket send failed");
+    })
+    .catch(() => closePair(data, 1011, "capture failed"));
+  return data.upstreamToClient;
+}
+
+function recordIgnoredControlFrame(
+  data: SocketData,
+  rawMessage: string | ArrayBuffer | Uint8Array,
+  encoding: "utf8" | "base64",
+  frameType: string | undefined,
+  origin: CaptureUpstreamOrigin | undefined,
+): Promise<void> {
+  const label = frameType ?? "non-response.create";
+  data.context.logFailure?.(
+    `Ignored WebSocket frame "${label}" without an active upstream WebSocket turn`,
+  );
+  data.upstreamToClient = data.upstreamToClient
+    .then(async () => {
+      if (data.closed) return;
+      await data.recorder.record("websocket", "client_to_upstream", rawMessage, encoding, {
+        harness: data.harness,
+        project: data.project,
+        ...(origin === undefined ? {} : { origin }),
+      });
     })
     .catch(() => closePair(data, 1011, "capture failed"));
   return data.upstreamToClient;

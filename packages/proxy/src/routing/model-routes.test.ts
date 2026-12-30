@@ -554,5 +554,12 @@ describe("inspectResponseModel", () => {
   it("ignores non-JSON and model-less payloads", () => {
     expect(inspectResponseModel("not json")).toBeUndefined();
     expect(inspectResponseModel('{"type":"response.create"}')).toBeUndefined();
+    expect(inspectResponseModel('{"type":"session.update","model":"kimi-k3"}')).toBeUndefined();
+    expect(inspectResponseModel('{"type":"response.create","model":"kimi-k3","input":[]}')).toEqual(
+      {
+        model: "kimi-k3",
+        payload: { type: "response.create", model: "kimi-k3", input: [] },
+      },
+    );
   });
 });

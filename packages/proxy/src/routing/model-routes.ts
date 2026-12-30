@@ -375,7 +375,11 @@ export function inspectResponseModel(
   const text = typeof value === "string" ? value : new TextDecoder().decode(value);
   try {
     const parsed: unknown = JSON.parse(text);
-    if (isRecord(parsed) && typeof parsed.model === "string") {
+    if (
+      isRecord(parsed) &&
+      typeof parsed.model === "string" &&
+      (parsed.type === undefined || parsed.type === "response.create")
+    ) {
       return { payload: parsed, model: parsed.model };
     }
   } catch {

@@ -79,8 +79,11 @@ const IMAGE_EDIT_FIELDS: ReadonlySet<string> = new Set([...IMAGE_GENERATION_FIEL
 /** Codex's image tool sends at most 5 images, each inline. */
 const MAX_EDIT_IMAGES = 5;
 const INLINE_IMAGE = /^data:image\/[a-z0-9.+-]+;base64,/i;
-/** The only WebSocket request Codex sends (`ResponsesWsRequest`). */
+/** Fields Codex sends on `response.interrupt` WebSocket control frames. */
+const INTERRUPT_FIELDS: ReadonlySet<string> = new Set(["type", "response_id", "mode"]);
+/** WebSocket request frame types Codex sends (`ResponsesWsRequest` and `response.interrupt`). */
 const ALLOWED_FRAME_TYPE = "response.create";
+const INTERRUPT_FRAME_TYPE = "response.interrupt";
 
 export type PayloadVerdict = { forward: string } | { refused: string };
 
@@ -179,14 +182,28 @@ function parseObject(text: string): Record<string, unknown> | undefined {
 
 /** Checks a WebSocket frame and returns the exact text to forward. */
 export function inspectFrame(text: string): PayloadVerdict {
+  const payload = parseObject(text);
+  if (payload === undefined) return { refused: "payload must be a JSON object" };
+  if (payload.type === INTERRUPT_FRAME_TYPE) return inspectInterruptFrame(payload);
   return inspect(text, true, RESPONSES_FIELDS);
+}
+
+function inspectInterruptFrame(payload: Record<string, unknown>): PayloadVerdict {
+  const unknown = Object.keys(payload).find((field) => !INTERRUPT_FIELDS.has(field));
+  if (unknown !== undefined) return { refused: `field ${quote(unknown)} is not accepted` };
+  if (typeof payload.response_id !== "string") return { refused: "response_id must be a string" };
+  if (payload.mode !== undefined && typeof payload.mode !== "string")
+    return { refused: "mode must be a string" };
+  return { forward: JSON.stringify(payload) };
 }
 
 function inspect(text: string, frame: boolean, fields: ReadonlySet<string>): PayloadVerdict {
   const payload = parseObject(text);
   if (payload === undefined) return { refused: "payload must be a JSON object" };
   if (frame && payload.type !== ALLOWED_FRAME_TYPE)
-    return { refused: `only ${ALLOWED_FRAME_TYPE} frames are accepted` };
+    return {
+      refused: `only ${ALLOWED_FRAME_TYPE} and ${INTERRUPT_FRAME_TYPE} frames are accepted`,
+    };
   if (!frame && "type" in payload) return { refused: 'field "type" is not accepted' };
   const unknown = Object.keys(payload).find((field) => !fields.has(field));
   if (unknown !== undefined) return { refused: `field ${quote(unknown)} is not accepted` };

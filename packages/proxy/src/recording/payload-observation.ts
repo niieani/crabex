@@ -50,6 +50,7 @@ function errorSummary(
   value: Record<string, unknown>,
   eventType: string | undefined,
 ): CaptureErrorSummary | undefined {
+  if (eventType === "response.interrupt.failed") return undefined;
   const response = objectValue(value.response);
   const nested = objectValue(value.error) ?? objectValue(response?.error);
   const detail = stringValue(value.detail) ?? stringValue(nested?.detail);

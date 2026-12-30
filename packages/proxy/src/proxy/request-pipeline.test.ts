@@ -207,3 +207,534 @@ describe("the pipeline's ChatGPT login", () => {
     expect(JSON.stringify(gateway.seen)).not.toMatch(/provided|client-secret/);
   });
 });
+
+describe("WebSocket response.interrupt handling", () => {
+  const FIRST_FRAME_ERROR = JSON.stringify({
+    type: "error",
+    error: {
+      message: "Expected a 'response.create' message as the first websocket event.",
+      type: "invalid_request_error",
+      param: null,
+      code: null,
+    },
+    status: 400,
+  });
+
+  function strictNativeUpstream() {
+    const seenFrames: unknown[] = [];
+    const connections = new WeakSet<object>();
+    const server = Bun.serve({
+      port: 0,
+      fetch(request, serving) {
+        if (request.headers.has("upgrade")) {
+          serving.upgrade(request);
+          return undefined;
+        }
+        return sse();
+      },
+      websocket: {
+        message(socket, raw) {
+          const parsed = JSON.parse(String(raw)) as { type?: string };
+          seenFrames.push(parsed);
+          if (!connections.has(socket)) {
+            connections.add(socket);
+            if (parsed.type !== "response.create") {
+              socket.send(FIRST_FRAME_ERROR);
+              return;
+            }
+          }
+          if (parsed.type === "response.create") {
+            socket.send(
+              JSON.stringify({ type: "response.created", response: { id: "resp_native" } }),
+            );
+            socket.send(
+              JSON.stringify({
+                type: "response.completed",
+                response: { id: "resp_native", output: [] },
+              }),
+            );
+          } else if (parsed.type === "response.interrupt") {
+            socket.send(
+              JSON.stringify({
+                type: "response.interrupt.accepted",
+                response_id: (parsed as { response_id?: string }).response_id ?? "",
+              }),
+            );
+          }
+        },
+      },
+    });
+    exits.push(() => server.stop(true));
+    return { origin: server.url.origin, seenFrames };
+  }
+
+  it("handles mid-stream response.interrupt on a bridged HTTP route without touching native upstream", async () => {
+    const chatgpt = strictNativeUpstream();
+    let releaseStream!: () => void;
+    const streamGate = new Promise<void>((resolve) => {
+      releaseStream = resolve;
+    });
+    const encoder = new TextEncoder();
+    const gateway = upstream(() => {
+      const body = new ReadableStream<Uint8Array>({
+        async start(controller) {
+          controller.enqueue(
+            encoder.encode(
+              `data: ${JSON.stringify({ type: "response.created", response: { id: "resp_gw", model: "upstream-m" } })}\n\n`,
+            ),
+          );
+          controller.enqueue(
+            encoder.encode(
+              `data: ${JSON.stringify({ type: "response.output_text.delta", delta: "hi" })}\n\n`,
+            ),
+          );
+          await streamGate;
+          controller.enqueue(
+            encoder.encode(
+              `data: ${JSON.stringify({ type: "response.completed", response: { id: "resp_gw", model: "upstream-m", output: [] } })}\n\n`,
+            ),
+          );
+          controller.close();
+        },
+      });
+      return new Response(body, { headers: { "content-type": "text/event-stream" } });
+    });
+
+    const origin = await entrance(chatgpt.origin, [route(gateway.origin, "routed")]);
+    const socket = new WebSocket(`${origin.replace("http", "ws")}${RESPONSES}`, {
+      headers: CLIENT,
+    } as never);
+    exits.push(() => socket.close());
+
+    const received: Record<string, unknown>[] = [];
+    const done = new Promise<void>((resolve, reject) => {
+      let sentInterrupt = false;
+      socket.onerror = reject;
+      socket.onclose = () => reject(new Error("socket closed unexpectedly"));
+      socket.onopen = () => {
+        socket.send(JSON.stringify({ type: "response.create", model: "routed", input: [] }));
+      };
+      socket.onmessage = ({ data }) => {
+        const event = JSON.parse(String(data)) as Record<string, unknown>;
+        received.push(event);
+        if (event.type === "error") {
+          reject(new Error(`Unexpected error event: ${String(data)}`));
+          return;
+        }
+        if (event.type === "response.created" && !sentInterrupt) {
+          sentInterrupt = true;
+          const id = (event.response as { id?: string } | undefined)?.id ?? "";
+          socket.send(
+            JSON.stringify({
+              type: "response.interrupt",
+              response_id: id,
+              mode: "discard_partial_items",
+            }),
+          );
+          return;
+        }
+        if (event.type === "response.interrupt.failed") {
+          releaseStream();
+          return;
+        }
+        if (event.type === "response.completed") {
+          resolve();
+        }
+      };
+    });
+
+    await done;
+    expect(chatgpt.seenFrames).toEqual([]);
+    expect(received.map((e) => e.type)).toEqual([
+      "response.created",
+      "response.output_text.delta",
+      "response.interrupt.failed",
+      "response.completed",
+    ]);
+  });
+
+  it("handles a late response.interrupt after a bridged HTTP turn completes without opening native upstream", async () => {
+    const chatgpt = strictNativeUpstream();
+    const gateway = upstream();
+    const origin = await entrance(chatgpt.origin, [route(gateway.origin, "routed")]);
+    const socket = new WebSocket(`${origin.replace("http", "ws")}${RESPONSES}`, {
+      headers: CLIENT,
+    } as never);
+    exits.push(() => socket.close());
+
+    const received: Record<string, unknown>[] = [];
+    await new Promise<void>((resolve, reject) => {
+      let step = 0;
+      socket.onerror = reject;
+      socket.onclose = () => reject(new Error("socket closed unexpectedly"));
+      socket.onopen = () => {
+        socket.send(JSON.stringify({ type: "response.create", model: "routed", input: [] }));
+      };
+      socket.onmessage = ({ data }) => {
+        const event = JSON.parse(String(data)) as Record<string, unknown>;
+        received.push(event);
+        if (event.type === "error") {
+          reject(new Error(`Unexpected error event: ${String(data)}`));
+          return;
+        }
+        if (step === 0 && event.type === "response.completed") {
+          step = 1;
+          socket.send(
+            JSON.stringify({
+              type: "response.interrupt",
+              response_id: "",
+              mode: "discard_partial_items",
+            }),
+          );
+          return;
+        }
+        if (step === 1 && event.type === "response.interrupt.failed") {
+          step = 2;
+          socket.send(JSON.stringify({ type: "response.create", model: "routed", input: [] }));
+          return;
+        }
+        if (step === 2 && event.type === "response.completed") {
+          resolve();
+        }
+      };
+    });
+
+    expect(chatgpt.seenFrames).toEqual([]);
+    expect(received.map((e) => e.type)).toEqual([
+      "response.completed",
+      "response.interrupt.failed",
+      "response.completed",
+    ]);
+  });
+
+  it("does not leak a bridged turn's response.interrupt to an already-open native WebSocket", async () => {
+    const chatgpt = strictNativeUpstream();
+    const gateway = upstream();
+    const origin = await entrance(chatgpt.origin, [route(gateway.origin, "routed")]);
+    const socket = new WebSocket(`${origin.replace("http", "ws")}${RESPONSES}`, {
+      headers: CLIENT,
+    } as never);
+    exits.push(() => socket.close());
+
+    const received: Record<string, unknown>[] = [];
+    await new Promise<void>((resolve, reject) => {
+      let step = 0;
+      socket.onerror = reject;
+      socket.onclose = () => reject(new Error("socket closed unexpectedly"));
+      socket.onopen = () => {
+        // First turn opens the native WebSocket upstream.
+        socket.send(JSON.stringify({ type: "response.create", model: "gpt-6-astra", input: [] }));
+      };
+      socket.onmessage = ({ data }) => {
+        const event = JSON.parse(String(data)) as Record<string, unknown>;
+        received.push(event);
+        if (event.type === "error") {
+          reject(new Error(`Unexpected error event: ${String(data)}`));
+          return;
+        }
+        if (step === 0 && event.type === "response.completed") {
+          // Second turn switches to a bridged HTTP route.
+          step = 1;
+          socket.send(JSON.stringify({ type: "response.create", model: "routed", input: [] }));
+          return;
+        }
+        if (step === 1 && event.type === "response.completed") {
+          // Interrupt for the bridged turn must NOT reach the open native socket.
+          step = 2;
+          socket.send(
+            JSON.stringify({
+              type: "response.interrupt",
+              response_id: "",
+              mode: "discard_partial_items",
+            }),
+          );
+          return;
+        }
+        if (step === 2 && event.type === "response.interrupt.failed") {
+          resolve();
+        }
+      };
+    });
+
+    expect(chatgpt.seenFrames).toEqual([
+      { type: "response.create", model: "gpt-6-astra", input: [] },
+    ]);
+    expect(received.at(-1)).toMatchObject({
+      type: "response.interrupt.failed",
+      response_id: "",
+    });
+  });
+
+  it("forwards response.interrupt to native WebSocket upstream for native turns", async () => {
+    const chatgpt = strictNativeUpstream();
+    const gateway = upstream();
+    const origin = await entrance(chatgpt.origin, [route(gateway.origin, "routed")]);
+    const socket = new WebSocket(`${origin.replace("http", "ws")}${RESPONSES}`, {
+      headers: CLIENT,
+    } as never);
+    exits.push(() => socket.close());
+
+    const received: Record<string, unknown>[] = [];
+    await new Promise<void>((resolve, reject) => {
+      let sentInterrupt = false;
+      socket.onerror = reject;
+      socket.onclose = () => reject(new Error("socket closed unexpectedly"));
+      socket.onopen = () => {
+        socket.send(JSON.stringify({ type: "response.create", model: "gpt-6-astra", input: [] }));
+      };
+      socket.onmessage = ({ data }) => {
+        const event = JSON.parse(String(data)) as Record<string, unknown>;
+        received.push(event);
+        if (event.type === "error") {
+          reject(new Error(`Unexpected error event: ${String(data)}`));
+          return;
+        }
+        if (event.type === "response.completed" && !sentInterrupt) {
+          sentInterrupt = true;
+          socket.send(
+            JSON.stringify({
+              type: "response.interrupt",
+              response_id: "resp_native",
+              mode: "discard_partial_items",
+            }),
+          );
+          return;
+        }
+        if (event.type === "response.interrupt.accepted") {
+          resolve();
+        }
+      };
+    });
+
+    expect(chatgpt.seenFrames).toEqual([
+      { type: "response.create", model: "gpt-6-astra", input: [] },
+      {
+        type: "response.interrupt",
+        response_id: "resp_native",
+        mode: "discard_partial_items",
+      },
+    ]);
+    expect(received.at(-1)).toEqual({
+      type: "response.interrupt.accepted",
+      response_id: "resp_native",
+    });
+  });
+
+  it("echoes preserved response_id on response.interrupt.failed for stored bridged HTTP routes", async () => {
+    const chatgpt = strictNativeUpstream();
+    let releaseStream!: () => void;
+    const streamGate = new Promise<void>((resolve) => {
+      releaseStream = resolve;
+    });
+    const encoder = new TextEncoder();
+    const gateway = upstream(() => {
+      const body = new ReadableStream<Uint8Array>({
+        async start(controller) {
+          controller.enqueue(
+            encoder.encode(
+              `data: ${JSON.stringify({ type: "response.created", response: { id: "resp_stored_1", model: "upstream-m" } })}\n\n`,
+            ),
+          );
+          controller.enqueue(
+            encoder.encode(
+              `data: ${JSON.stringify({ type: "response.output_text.delta", delta: "hi" })}\n\n`,
+            ),
+          );
+          await streamGate;
+          controller.enqueue(
+            encoder.encode(
+              `data: ${JSON.stringify({ type: "response.completed", response: { id: "resp_stored_1", model: "upstream-m", output: [] } })}\n\n`,
+            ),
+          );
+          controller.close();
+        },
+      });
+      return new Response(body, { headers: { "content-type": "text/event-stream" } });
+    });
+
+    const origin = await entrance(chatgpt.origin, [
+      route(gateway.origin, "routed", { bridge_response_state: "stored" }),
+    ]);
+    const socket = new WebSocket(`${origin.replace("http", "ws")}${RESPONSES}`, {
+      headers: CLIENT,
+    } as never);
+    exits.push(() => socket.close());
+
+    let interruptReply: Record<string, unknown> | undefined;
+    await new Promise<void>((resolve, reject) => {
+      let sentInterrupt = false;
+      socket.onerror = reject;
+      socket.onclose = () => reject(new Error("socket closed unexpectedly"));
+      socket.onopen = () => {
+        socket.send(JSON.stringify({ type: "response.create", model: "routed", input: [] }));
+      };
+      socket.onmessage = ({ data }) => {
+        const event = JSON.parse(String(data)) as Record<string, unknown>;
+        if (event.type === "error") {
+          reject(new Error(`Unexpected error event: ${String(data)}`));
+          return;
+        }
+        if (event.type === "response.created" && !sentInterrupt) {
+          sentInterrupt = true;
+          const id = (event.response as { id?: string } | undefined)?.id ?? "";
+          expect(id).toBe("resp_stored_1");
+          socket.send(
+            JSON.stringify({
+              type: "response.interrupt",
+              response_id: id,
+              mode: "discard_partial_items",
+            }),
+          );
+          return;
+        }
+        if (event.type === "response.interrupt.failed") {
+          interruptReply = event;
+          releaseStream();
+          return;
+        }
+        if (event.type === "response.completed") {
+          resolve();
+        }
+      };
+    });
+
+    expect(chatgpt.seenFrames).toEqual([]);
+    expect(interruptReply).toMatchObject({
+      type: "response.interrupt.failed",
+      response_id: "resp_stored_1",
+    });
+  });
+
+  it("refuses foreign response_id on response.interrupt for remote clients", async () => {
+    const chatgpt = strictNativeUpstream();
+    const gateway = upstream();
+    const origin = await entrance(chatgpt.origin, [route(gateway.origin, "routed")]);
+    const socket = new WebSocket(`${origin.replace("http", "ws")}${RESPONSES}`, {
+      headers: CLIENT,
+    } as never);
+    exits.push(() => socket.close());
+
+    const errorEvent = await new Promise<Record<string, unknown>>((resolve, reject) => {
+      socket.onerror = reject;
+      socket.onopen = () => {
+        socket.send(JSON.stringify({ type: "response.create", model: "gpt-6-astra", input: [] }));
+      };
+      let sentInterrupt = false;
+      socket.onmessage = ({ data }) => {
+        const event = JSON.parse(String(data)) as Record<string, unknown>;
+        if (event.type === "response.completed" && !sentInterrupt) {
+          sentInterrupt = true;
+          socket.send(
+            JSON.stringify({
+              type: "response.interrupt",
+              response_id: "resp_someone_else",
+              mode: "discard_partial_items",
+            }),
+          );
+          return;
+        }
+        if (event.type === "error") resolve(event);
+      };
+    });
+
+    expect(errorEvent).toMatchObject({
+      type: "error",
+      status: 400,
+      error: { code: "previous_response_not_found" },
+    });
+    expect(chatgpt.seenFrames).toEqual([
+      { type: "response.create", model: "gpt-6-astra", input: [] },
+    ]);
+  });
+
+  it("ignores a late response.cancel after a bridged HTTP turn completes without opening native upstream", async () => {
+    const chatgpt = strictNativeUpstream();
+    const gateway = upstream();
+    const origin = await entrance(chatgpt.origin, [route(gateway.origin, "routed")]);
+    const socket = new WebSocket(`${origin.replace("http", "ws")}${RESPONSES}`, {
+      headers: CLIENT,
+    } as never);
+    exits.push(() => socket.close());
+
+    await new Promise<void>((resolve, reject) => {
+      let step = 0;
+      socket.onerror = reject;
+      socket.onclose = () => reject(new Error("socket closed unexpectedly"));
+      socket.onopen = () => {
+        socket.send(JSON.stringify({ type: "response.create", model: "routed", input: [] }));
+      };
+      socket.onmessage = ({ data }) => {
+        const event = JSON.parse(String(data)) as Record<string, unknown>;
+        if (event.type === "error") {
+          reject(new Error(`Unexpected error event: ${String(data)}`));
+          return;
+        }
+        if (step === 0 && event.type === "response.completed") {
+          step = 1;
+          socket.send(JSON.stringify({ type: "response.cancel" }));
+          socket.send(JSON.stringify({ type: "response.create", model: "routed", input: [] }));
+          return;
+        }
+        if (step === 1 && event.type === "response.completed") {
+          resolve();
+        }
+      };
+    });
+
+    expect(chatgpt.seenFrames).toEqual([]);
+  });
+
+  it("never opens or leaks unknown non-response.create frames to native upstream", async () => {
+    const chatgpt = strictNativeUpstream();
+    const gateway = upstream();
+    const origin = await entrance(chatgpt.origin, [route(gateway.origin, "routed")]);
+    const socket = new WebSocket(`${origin.replace("http", "ws")}${RESPONSES}`, {
+      headers: CLIENT,
+    } as never);
+    exits.push(() => socket.close());
+
+    await new Promise<void>((resolve, reject) => {
+      let step = 0;
+      socket.onerror = reject;
+      socket.onclose = () => reject(new Error("socket closed unexpectedly"));
+      socket.onopen = () => {
+        // 1. Unknown control frame before any response.create (including one carrying a model field).
+        socket.send(JSON.stringify({ type: "session.update", model: "routed" }));
+        socket.send(JSON.stringify({ type: "response.create", model: "routed", input: [] }));
+      };
+      socket.onmessage = ({ data }) => {
+        const event = JSON.parse(String(data)) as Record<string, unknown>;
+        if (event.type === "error") {
+          reject(new Error(`Unexpected error event: ${String(data)}`));
+          return;
+        }
+        if (step === 0 && event.type === "response.completed") {
+          // 2. Unknown future control frame after a bridged HTTP turn.
+          step = 1;
+          socket.send(JSON.stringify({ type: "response.steer", response_id: "" }));
+          socket.send(JSON.stringify({ type: "response.create", model: "gpt-6-astra", input: [] }));
+          return;
+        }
+        if (step === 1 && event.type === "response.completed") {
+          // 3. Switch back to bridged HTTP, then send an unknown control frame with native WS open.
+          step = 2;
+          socket.send(JSON.stringify({ type: "response.create", model: "routed", input: [] }));
+          return;
+        }
+        if (step === 2 && event.type === "response.completed") {
+          step = 3;
+          socket.send(JSON.stringify({ type: "response.steer", response_id: "" }));
+          socket.send(JSON.stringify({ type: "response.create", model: "routed", input: [] }));
+          return;
+        }
+        if (step === 3 && event.type === "response.completed") {
+          resolve();
+        }
+      };
+    });
+
+    expect(chatgpt.seenFrames).toEqual([
+      { type: "response.create", model: "gpt-6-astra", input: [] },
+    ]);
+  });
+});

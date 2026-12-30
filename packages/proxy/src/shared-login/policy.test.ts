@@ -132,9 +132,23 @@ describe("Shared Login body policy", () => {
     });
   });
 
-  it("accepts only response.create frames", () => {
+  it("accepts only response.create and response.interrupt frames", () => {
     expect(inspectFrame(JSON.stringify({ type: "response.create", model: "m" }))).toEqual({
       forward: '{"type":"response.create","model":"m"}',
+    });
+    const interrupt = {
+      type: "response.interrupt",
+      response_id: "resp_1",
+      mode: "discard_partial_items",
+    };
+    expect(inspectFrame(JSON.stringify(interrupt))).toEqual({
+      forward: JSON.stringify(interrupt),
+    });
+    expect(
+      inspectFrame(JSON.stringify({ type: "response.interrupt", response_id: "resp_1", extra: 1 })),
+    ).toEqual({ refused: expect.stringContaining("extra") });
+    expect(inspectFrame(JSON.stringify({ type: "response.interrupt" }))).toEqual({
+      refused: expect.stringContaining("response_id"),
     });
     expect(inspectFrame(JSON.stringify({ type: "session.update", tools: [] }))).toEqual({
       refused: expect.stringContaining("response.create"),

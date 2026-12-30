@@ -61,6 +61,16 @@ describe("payload observation", () => {
     expect(
       observePayload(JSON.stringify({ detail: "Unauthorized" }), "upstream_to_client").errorSummary,
     ).toEqual({ eventType: "error", message: "Unauthorized" });
+    expect(
+      observePayload(
+        JSON.stringify({
+          type: "response.interrupt.failed",
+          response_id: "",
+          error: { code: "interrupt_not_supported", message: "not supported" },
+        }),
+        "upstream_to_client",
+      ),
+    ).toEqual({ eventType: "response.interrupt.failed" });
   });
 
   it("recognizes harness-injected user messages without treating them as real input", () => {
