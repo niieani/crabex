@@ -1,6 +1,6 @@
 import type { ModelRoute } from "../routing/model-routes.ts";
 import { authorizationFor, responseTargetUrl } from "../routing/model-routes.ts";
-import { applyRouteToolPolicy } from "../routing/tool-policy.ts";
+import { applyRouteToolPolicy, ToolPolicyError } from "../routing/tool-policy.ts";
 import { preparePlaintextAgentMessages } from "./multi-agent-handoff.ts";
 import { sanitizeMixedProviderHistory } from "./mixed-provider-history.ts";
 import { NativeRoutedAgentsBridge, type RoutedAgentRegistry } from "./native-routed-agents.ts";
@@ -84,7 +84,11 @@ export function prepareRoutedRequest(context: RoutedRequestContext): RoutedReque
   const { route, payload } = context;
   let policy: ReturnType<typeof applyRouteToolPolicy>;
   try {
-    policy = applyRouteToolPolicy(route, payload);
+    const normalized =
+      route.api === "anthropic-messages" || route.api === "gemini"
+        ? normalizeResponsesTools(payload)
+        : payload;
+    policy = applyRouteToolPolicy(route, normalized);
   } catch (error) {
     return { kind: "failed", phase: "policy", error, omittedTypes: [] };
   }
@@ -212,5 +216,90 @@ export function prepareRoutedRequest(context: RoutedRequestContext): RoutedReque
     };
   } catch (error) {
     return { kind: "failed", phase: "translation", error, ...preflight };
+  }
+}
+
+function isAdditionalTools(item: unknown): item is Payload {
+  return (
+    typeof item === "object" && item !== null && "type" in item && item.type === "additional_tools"
+  );
+}
+
+function normalizeResponsesTools(payload: Payload): Payload {
+  if (!Array.isArray(payload.input)) return payload;
+  const additions = payload.input.filter(isAdditionalTools);
+  if (additions.length === 0) return payload;
+  if (payload.tools !== undefined && !Array.isArray(payload.tools))
+    throw new ToolPolicyError("Responses tools requires a tools array");
+  const tools = [...(payload.tools ?? [])];
+  for (const addition of additions) {
+    if (!Array.isArray(addition.tools))
+      throw new ToolPolicyError("Responses additional_tools requires a tools array");
+    mergeTools(tools, addition.tools);
+  }
+  // Anthropic flattens the `functions` namespace onto the wire. If Codex also
+  // supplied a tool with that name at the top level, keep the newer namespace
+  // declaration so the wire name remains unique and the call decodes correctly.
+  const functions = tools.find(
+    (tool) =>
+      typeof tool === "object" &&
+      tool !== null &&
+      !Array.isArray(tool) &&
+      tool.type === "namespace" &&
+      tool.name === "functions",
+  ) as Payload | undefined;
+  const flattenedNames = new Set(
+    (Array.isArray(functions?.tools) ? functions.tools : [])
+      .map((tool) =>
+        typeof tool === "object" && tool !== null && !Array.isArray(tool) ? tool.name : undefined,
+      )
+      .filter((name): name is string => typeof name === "string"),
+  );
+  const uniqueTools = tools.filter(
+    (tool) =>
+      typeof tool !== "object" ||
+      tool === null ||
+      Array.isArray(tool) ||
+      tool.type === "namespace" ||
+      !flattenedNames.has(tool.name as string),
+  );
+  return {
+    ...payload,
+    input: payload.input.filter((item) => !isAdditionalTools(item)),
+    tools: uniqueTools,
+  };
+}
+
+function mergeTools(target: unknown[], additions: unknown[]): void {
+  for (const addition of additions) {
+    if (typeof addition !== "object" || addition === null || Array.isArray(addition)) {
+      target.push(addition);
+      continue;
+    }
+    const tool = addition as Payload;
+    const key = typeof tool.name === "string" ? tool.name : tool.type;
+    const index = target.findIndex((candidate) => {
+      if (typeof candidate !== "object" || candidate === null || Array.isArray(candidate))
+        return false;
+      const existing = candidate as Payload;
+      return (typeof existing.name === "string" ? existing.name : existing.type) === key;
+    });
+    if (index < 0) {
+      target.push(tool);
+    } else {
+      const existing = target[index] as Payload;
+      if (
+        tool.type === "namespace" &&
+        existing.type === "namespace" &&
+        Array.isArray(tool.tools) &&
+        Array.isArray(existing.tools)
+      ) {
+        const children = [...existing.tools];
+        mergeTools(children, tool.tools);
+        target[index] = { ...existing, ...tool, tools: children };
+      } else {
+        target[index] = tool;
+      }
+    }
   }
 }

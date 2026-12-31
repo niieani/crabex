@@ -3616,7 +3616,7 @@ describe("model routing and config bundle override", () => {
     }
   });
 
-  it("injects discovered tools into Anthropic replay and restores namespaced calls", async () => {
+  it("translates Responses Lite tool declarations and restores discovered calls on Anthropic replay", async () => {
     process.env.ACT_TEST_ROUTE_KEY = "local-api-key";
     try {
       const seen: Record<string, unknown>[] = [];
@@ -3683,8 +3683,7 @@ describe("model routing and config bundle override", () => {
         body: JSON.stringify({
           model: "kimi-k3",
           stream: true,
-          input: [message("user", "Find a tool")],
-          tools: [search],
+          input: [{ type: "additional_tools", tools: [search] }, message("user", "Find a tool")],
         }),
       });
       expect(first.status).toBe(200);
@@ -3706,6 +3705,8 @@ describe("model routing and config bundle override", () => {
           model: "kimi-k3",
           stream: true,
           input: [
+            { type: "additional_tools", tools: [] },
+            { type: "reasoning", encrypted_content: "gAAAA-native" },
             message("user", "Find a tool"),
             firstDone,
             {
@@ -3754,6 +3755,114 @@ describe("model routing and config bundle override", () => {
           ],
         },
       ]);
+    } finally {
+      delete process.env.ACT_TEST_ROUTE_KEY;
+    }
+  });
+
+  it("keeps a custom exec tool across base and incremental Responses Lite declarations", async () => {
+    process.env.ACT_TEST_ROUTE_KEY = "local-api-key";
+    try {
+      let upstreamTools: { name: string }[] = [];
+      const gateway = await startHttpServer(async (request, response) => {
+        const payload = JSON.parse((await readBody(request)).toString()) as {
+          tools: { name: string }[];
+        };
+        upstreamTools = payload.tools;
+        response.setHeader("content-type", "text/event-stream");
+        for (const event of [
+          { type: "message_start", message: { usage: {} } },
+          {
+            type: "content_block_start",
+            index: 0,
+            content_block: { type: "tool_use", id: "exec_1", name: "exec", input: {} },
+          },
+          {
+            type: "content_block_delta",
+            index: 0,
+            delta: { type: "input_json_delta", partial_json: '{"input":"return 1"}' },
+          },
+          { type: "content_block_stop", index: 0 },
+          { type: "message_delta", delta: { stop_reason: "tool_use" }, usage: {} },
+          { type: "message_stop" },
+        ])
+          response.write(`data: ${JSON.stringify(event)}\n\n`);
+        response.end();
+      });
+      const route = modelRouteFromConfig({
+        ...routeConfigForTest(gateway.origin),
+        api: "anthropic-messages",
+      });
+      const proxy = await startRoutingProxy("http://127.0.0.1:1", new MemoryCaptureSink(), {
+        routes: [route],
+      });
+      const result = await fetch(`${proxy.origin}/backend-api/codex/responses`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          model: "kimi-k3",
+          stream: true,
+          tools: [
+            { type: "function", name: "exec_command", parameters: { type: "object" } },
+            { type: "function", name: "request_user_input_async", parameters: { type: "object" } },
+            { type: "function", name: "list_agent_models", parameters: { type: "object" } },
+            {
+              type: "namespace",
+              name: "mcp__cua_repl",
+              tools: [{ type: "function", name: "js", parameters: { type: "object" } }],
+            },
+          ],
+          input: [
+            {
+              type: "additional_tools",
+              tools: [
+                {
+                  type: "namespace",
+                  name: "functions",
+                  tools: [
+                    { type: "custom", name: "exec" },
+                    {
+                      type: "function",
+                      name: "request_user_input_async",
+                      parameters: { type: "object" },
+                    },
+                    { type: "function", name: "list_agent_models", parameters: { type: "object" } },
+                  ],
+                },
+                {
+                  type: "namespace",
+                  name: "mcp__cua_repl",
+                  tools: [{ type: "function", name: "js_reset", parameters: { type: "object" } }],
+                },
+              ],
+            },
+            {
+              type: "additional_tools",
+              tools: [
+                {
+                  type: "namespace",
+                  name: "mcp__cua_repl",
+                  tools: [{ type: "function", name: "js", parameters: { type: "object" } }],
+                },
+              ],
+            },
+            message("user", "Run the code"),
+          ],
+        }),
+      });
+      expect(result.status).toBe(200);
+      const events = (await Array.fromAsync(parseSseEvents(result.body!))).map((event) =>
+        JSON.parse(event),
+      );
+      expect(upstreamTools.map((tool) => tool.name)).toContain("exec");
+      expect(new Set(upstreamTools.map((tool) => tool.name)).size).toBe(upstreamTools.length);
+      expect(
+        events.find((event) => event.type === "response.output_item.done")?.item,
+      ).toMatchObject({
+        type: "custom_tool_call",
+        name: "exec",
+        input: "return 1",
+      });
     } finally {
       delete process.env.ACT_TEST_ROUTE_KEY;
     }

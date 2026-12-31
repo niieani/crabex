@@ -81,9 +81,15 @@ export function sanitizeMixedProviderHistory(
   const input = payload.input.filter((item, index) => {
     if (!record(item) || (item.type !== "reasoning" && item.type !== "compaction")) return true;
     const foreignForkItem = crossFamilyFork && index < taskIndex;
+    const state = item.encrypted_content;
     const foreignEnvelope =
-      (options.target !== "anthropic" && anthropicState(item.encrypted_content)) ||
-      (options.target !== "gemini" && geminiState(item.encrypted_content));
+      typeof state === "string" &&
+      state.length > 0 &&
+      (options.target === "anthropic"
+        ? !anthropicState(state)
+        : options.target === "gemini"
+          ? !geminiState(state)
+          : anthropicState(state) || geminiState(state));
     if (!foreignForkItem && !foreignEnvelope) return true;
     if (item.type === "compaction")
       throw new ForeignHistoryError(
